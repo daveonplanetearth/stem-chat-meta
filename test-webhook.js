@@ -13,24 +13,35 @@ const VERIFY_TOKEN = "test-verify-token";
 const CUSTOMER = "447700900301";
 const FLORIST = "447700900999";
 
-// A pretend server: records what the webhook asks it to send.
-function fakeCtx(store, extra = {}) {
+const SHOP_NUMBER_ID = "pn.shop";
+
+// A pretend shop (see shop-context.js): records what the webhook asks it to send.
+function fakeShop(store, extra = {}) {
   const sent = [];
+  const shop = {
+    store,
+    floristId: FLORIST,
+    options: {},
+    getSettings: () => settings,
+    isEnabled: () => true,
+    sendOutgoing: async (reply, defaultTo) => {
+      sent.push({ ...reply, to: reply.to ?? defaultTo });
+      return { ok: true };
+    },
+    ...extra,
+  };
+  return { shop, sent };
+}
+
+// A pretend server with one shop on SHOP_NUMBER_ID.
+function fakeCtx(store, extra = {}) {
+  const { shop, sent } = fakeShop(store, extra);
   return {
     sent,
     ctx: {
       verifyToken: VERIFY_TOKEN,
       appSecret: APP_SECRET,
-      store,
-      floristId: FLORIST,
-      options: {},
-      getSettings: () => settings,
-      isEnabled: () => true,
-      sendOutgoing: async (reply, defaultTo) => {
-        sent.push({ ...reply, to: reply.to ?? defaultTo });
-        return { ok: true };
-      },
-      ...extra,
+      shopFor: (phoneNumberId) => (phoneNumberId === SHOP_NUMBER_ID ? shop : null),
     },
   };
 }
@@ -56,17 +67,24 @@ async function call(ctx, method, path, body = null, signature) {
   return { handled, status: res.status, body: res.body };
 }
 
-// The shape Meta posts for one change on the shop's number.
-function event(value) {
-  return { object: "whatsapp_business_account", entry: [{ id: "waba.1", changes: [{ field: "messages", value }] }] };
+// The shape Meta posts for one change on a shop's number.
+function event(value, phoneNumberId = SHOP_NUMBER_ID) {
+  const metadata = { display_phone_number: "447700900100", phone_number_id: phoneNumberId };
+  return {
+    object: "whatsapp_business_account",
+    entry: [{ id: "waba.1", changes: [{ field: "messages", value: { messaging_product: "whatsapp", metadata, ...value } }] }],
+  };
 }
 
 let counter = 0;
-function textFrom(waId, text, name = "Emma Brown") {
-  return event({
-    contacts: [{ wa_id: waId, profile: { name } }],
-    messages: [{ from: waId, id: `wamid.in${++counter}`, type: "text", text: { body: text } }],
-  });
+function textFrom(waId, text, name = "Emma Brown", phoneNumberId = SHOP_NUMBER_ID) {
+  return event(
+    {
+      contacts: [{ wa_id: waId, profile: { name } }],
+      messages: [{ from: waId, id: `wamid.in${++counter}`, type: "text", text: { body: text } }],
+    },
+    phoneNumberId
+  );
 }
 
 let passed = 0;
@@ -189,6 +207,49 @@ await test("delivery statuses are logged without saving or sending anything", as
   );
   assert.equal(sent.length, 0);
   assert.equal(store.conversationList({ since: new Date(0) }).length, 0);
+});
+
+await test("each event goes to the shop whose number it was sent to", async () => {
+  const a = fakeShop(newShopStore("Petal & Stem"));
+  const b = fakeShop(newShopStore("Boulevard"));
+  const ctx = { shopFor: (id) => ({ "pn.a": a.shop, "pn.b": b.shop })[id] ?? null };
+  await quiet(() => handleEvent(textFrom(CUSTOMER, "hello A", "Emma", "pn.a"), ctx));
+  await quiet(() => handleEvent(textFrom(CUSTOMER, "hello B", "Emma", "pn.b"), ctx));
+  assert.deepEqual(a.shop.store.conversationMessages(CUSTOMER).filter((m) => m.direction === "in").map((m) => m.body), ["hello A"]);
+  assert.deepEqual(b.shop.store.conversationMessages(CUSTOMER).filter((m) => m.direction === "in").map((m) => m.body), ["hello B"]);
+  assert.ok(a.sent.length > 0 && b.sent.length > 0);
+});
+
+await test("a failure for one shop doesn't stop another shop's event in the same delivery", async () => {
+  const broken = fakeShop(newShopStore("Petal & Stem"), {
+    sendOutgoing: async () => {
+      throw new Error("fetch failed");
+    },
+  });
+  const ok = fakeShop(newShopStore("Boulevard"));
+  const ctx = { shopFor: (id) => ({ "pn.a": broken.shop, "pn.b": ok.shop })[id] ?? null };
+  const both = textFrom(CUSTOMER, "hello A", "Emma", "pn.a");
+  both.entry.push(...textFrom(CUSTOMER, "hello B", "Emma", "pn.b").entry);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    await quiet(() => handleEvent(both, ctx));
+  } finally {
+    console.error = error;
+  }
+  assert.ok(ok.sent.length > 0);
+  assert.equal(ok.shop.store.conversationMessages(CUSTOMER)[0].body, "hello B");
+});
+
+await test("events for unknown numbers, or with no number, are ignored", async () => {
+  const store = newShopStore();
+  const { ctx, sent } = fakeCtx(store);
+  await quiet(() => handleEvent(textFrom(CUSTOMER, "hello", "Emma", "pn.unknown"), ctx));
+  const noMetadata = textFrom(CUSTOMER, "hello");
+  delete noMetadata.entry[0].changes[0].value.metadata;
+  await quiet(() => handleEvent(noMetadata, ctx));
+  assert.equal(sent.length, 0);
+  assert.equal(store.conversationMessages(CUSTOMER).length, 0);
 });
 
 console.log(`\n${passed} tests passed`);

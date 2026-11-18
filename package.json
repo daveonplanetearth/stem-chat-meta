@@ -12,7 +12,7 @@
     "setup": "node --env-file=.env setup-meta.js",
     "seed-demo": "node --disable-warning=ExperimentalWarning --env-file=.env seed-demo.js",
     "start:host": "node --disable-warning=ExperimentalWarning server.js",
-    "test": "node test-delivery.js && node test-hours.js && node test-flows.js && node --disable-warning=ExperimentalWarning test-store.js && node --disable-warning=ExperimentalWarning test-migrations.js && node test-tokens.js && node --disable-warning=ExperimentalWarning test-demo-import.js && node --disable-warning=ExperimentalWarning test-conversation.js && node --disable-warning=ExperimentalWarning test-florist.js && node --disable-warning=ExperimentalWarning test-admin.js && node --disable-warning=ExperimentalWarning test-inbox.js && node --disable-warning=ExperimentalWarning test-webhook.js"
+    "test": "node test-delivery.js && node test-hours.js && node test-flows.js && node --disable-warning=ExperimentalWarning test-store.js && node --disable-warning=ExperimentalWarning test-migrations.js && node test-tokens.js && node --disable-warning=ExperimentalWarning test-demo-import.js && node --disable-warning=ExperimentalWarning test-conversation.js && node --disable-warning=ExperimentalWarning test-florist.js && node --disable-warning=ExperimentalWarning test-admin.js && node --disable-warning=ExperimentalWarning test-inbox.js && node --disable-warning=ExperimentalWarning test-webhook.js && node --disable-warning=ExperimentalWarning test-sending.js"
   },
   "engines": {
     "node": ">=22.13"

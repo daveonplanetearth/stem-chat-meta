@@ -1,7 +1,7 @@
 // The WhatsApp webhook: Meta's verification check, the signature check, and routing each event
 // to the customer conversation, the florist relay or the inbox. Nothing here reads the environment
-// or talks to Meta: server.js passes in the store, the settings and the sender (ctx), so tests can
-// run events through without a server.
+// or talks to Meta: server.js passes in a way to find each event's shop, with its store, settings
+// and sender (ctx.shopFor), so tests can run events through without a server.
 
 import crypto from "node:crypto";
 import { handleIncoming } from "./conversation.js";
@@ -66,43 +66,61 @@ export async function handleWebhook({ req, res, url, readBody, ctx }) {
   return true;
 }
 
+// ctx.shopFor(phoneNumberId) returns the shop an event is for (see shop-context.js), or null.
 export async function handleEvent(body, ctx) {
-  const { store, floristId, options, sendOutgoing } = ctx;
-
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
 
-      for (const message of value.messages ?? []) {
-        const settings = ctx.getSettings();
-        const contact = value.contacts?.[0];
-        const fromFlorist = floristId && message.from === floristId;
-        const who = fromFlorist ? "the florist" : (contact?.profile?.name ?? message.from);
-        console.log(`Message from ${who} (${message.from}), type ${message.type}`);
-
-        // The florist's replies always go through; automatic replies follow the Admin Console switch.
-        const outgoing = fromFlorist
-          ? handleFloristMessage({ message, store, settings, options })
-          : await handleIncoming({ message, contact, settings, store, options: { ...options, enabled: ctx.isEnabled() } });
-
-        if (outgoing.length === 0) console.log("No reply needed");
-        for (const reply of outgoing) {
-          await sendOutgoing(reply, message.from);
-        }
+      // Each event names the shop's number. Events for numbers we don't know are ignored.
+      const phoneNumberId = value.metadata?.phone_number_id;
+      const shop = phoneNumberId ? ctx.shopFor(phoneNumberId) : null;
+      if (!shop) {
+        console.warn(`Ignored a webhook event for an unknown phone number ID (${phoneNumberId ?? "none"})`);
+        continue;
       }
 
-      // Replies the team typed in the WhatsApp Business app (coexistence), so the inbox shows them.
-      for (const echo of value.message_echoes ?? []) {
-        if (recordAppEcho(store, echo)) console.log(`Team replied to ${echo.to} from the WhatsApp Business app`);
+      // A problem with one shop's event mustn't stop the others in the same delivery.
+      try {
+        await handleShopEvent(value, shop);
+      } catch (err) {
+        console.error(`Error handling a webhook event for shop ${shop.shopId ?? phoneNumberId}:`, err);
       }
+    }
+  }
+}
 
-      for (const status of value.statuses ?? []) {
-        if (status.status === "failed") {
-          console.warn(`Message ${status.id} failed:`, JSON.stringify(status.errors ?? []));
-        } else {
-          console.log(`Status: message ${status.id} is ${status.status}`);
-        }
-      }
+async function handleShopEvent(value, shop) {
+  const { store, floristId, options, sendOutgoing } = shop;
+
+  for (const message of value.messages ?? []) {
+    const settings = shop.getSettings();
+    const contact = value.contacts?.[0];
+    const fromFlorist = floristId && message.from === floristId;
+    const who = fromFlorist ? "the florist" : (contact?.profile?.name ?? message.from);
+    console.log(`Message from ${who} (${message.from}), type ${message.type}`);
+
+    // The florist's replies always go through; automatic replies follow the Admin Console switch.
+    const outgoing = fromFlorist
+      ? handleFloristMessage({ message, store, settings, options })
+      : await handleIncoming({ message, contact, settings, store, options: { ...options, enabled: shop.isEnabled() } });
+
+    if (outgoing.length === 0) console.log("No reply needed");
+    for (const reply of outgoing) {
+      await sendOutgoing(reply, message.from);
+    }
+  }
+
+  // Replies the team typed in the WhatsApp Business app (coexistence), so the inbox shows them.
+  for (const echo of value.message_echoes ?? []) {
+    if (recordAppEcho(store, echo)) console.log(`Team replied to ${echo.to} from the WhatsApp Business app`);
+  }
+
+  for (const status of value.statuses ?? []) {
+    if (status.status === "failed") {
+      console.warn(`Message ${status.id} failed:`, JSON.stringify(status.errors ?? []));
+    } else {
+      console.log(`Status: message ${status.id} is ${status.status}`);
     }
   }
 }

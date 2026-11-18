@@ -13,9 +13,10 @@ import { handleAdmin } from "./admin.js";
 import { importDemoShop } from "./demo-import.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
+import { openShop } from "./shop-context.js";
 import { shopPage } from "./shop-page.js";
 import { openDatabase } from "./store.js";
-import { decryptToken, parseTokenKeys } from "./tokens.js";
+import { parseTokenKeys } from "./tokens.js";
 import { handleWebhook } from "./webhook.js";
 
 const {
@@ -44,7 +45,6 @@ for (const [name, value] of Object.entries({ VERIFY_TOKEN, APP_SECRET })) {
   }
 }
 
-const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 const DAY = 24 * 60 * 60 * 1000;
 
 let keys = null;
@@ -77,67 +77,52 @@ try {
   process.exit(1);
 }
 
-// Until webhooks are routed by shop (B0 step 5), the server runs as the first shop.
-const store = database.forShop(shopId);
-let settings = store.getSettings();
-
-function saveSettings(updated) {
-  store.saveSettings(updated);
-  settings = updated;
-}
-
-// The shop's WhatsApp number and token. Without them, messages are saved but can't be sent.
-const connection = database.activeConnection(shopId);
-let accessToken = null;
-if (connection?.token_encrypted) {
-  if (!keys) {
-    console.error("Set TOKEN_KEYS in .env: the shop's WhatsApp token is stored encrypted with it");
-    process.exit(1);
-  }
-  try {
-    accessToken = decryptToken({ tokenEncrypted: connection.token_encrypted, keyId: connection.key_id }, keys, shopId);
-  } catch (err) {
-    console.error(err.message);
-    process.exit(1);
-  }
-}
-const phoneNumberId = connection?.phone_number_id ?? null;
-const shopNumber = connection?.display_number ?? "";
-const flowIds = connection?.flowIds ?? {};
-const templateNames = connection?.templateNames ?? {};
-const floristId = String(settings.floristAlertPhone ?? "").replace(/\D/g, "");
-
-// The Admin Console's on/off switch, remembered in the database.
-const isEnabled = () => store.getKv("whatsapp_enabled") !== "false";
-const setEnabled = (on) => store.setKv("whatsapp_enabled", on ? "true" : "false");
-const options = {
+// Each shop's store, settings, number, token and sender, built from the database when first needed.
+const config = {
+  graphVersion: GRAPH_VERSION,
+  flowMode: FLOW_MODE,
+  templateLanguage: TEMPLATE_LANGUAGE,
   greetingGapHours: Number(GREETING_GAP_HOURS),
   allowReset: TEST_MODE === "true",
-  floristEnabled: Boolean(floristId),
-  flows: { wedding: flowIds.wedding ?? null, funeral: flowIds.funeral ?? null, mode: FLOW_MODE },
-  followUpTemplate: templateNames.customerFollowUp ?? null,
-  templateLanguage: TEMPLATE_LANGUAGE,
   nudgeAfterMinutes: Number(NUDGE_AFTER_MINUTES),
   publicUrl: PUBLIC_URL || null,
 };
+const shops = new Map();
+function shop(id) {
+  if (!shops.has(id)) shops.set(id, openShop({ database, shopId: id, keys, config }));
+  return shops.get(id);
+}
+
+if (!keys && database.listShops().some((s) => database.activeConnection(s.id)?.token_encrypted)) {
+  console.error("Set TOKEN_KEYS in .env: the shops' WhatsApp tokens are stored encrypted with it");
+  process.exit(1);
+}
+
+// The Admin Console, inbox and /shop page show the first shop until shops sign in for themselves (M2).
+const demo = shop(shopId);
 
 // Delete old messages on start-up and once a day.
 function cleanUpOldMessages() {
-  const removed = store.deleteMessagesOlderThan(Number(MESSAGE_RETENTION_DAYS));
-  if (removed > 0) console.log(`Deleted ${removed} messages older than ${MESSAGE_RETENTION_DAYS} days`);
+  for (const { id } of database.listShops()) {
+    const removed = shop(id).store.deleteMessagesOlderThan(Number(MESSAGE_RETENTION_DAYS));
+    if (removed > 0) console.log(`Shop ${id}: deleted ${removed} messages older than ${MESSAGE_RETENTION_DAYS} days`);
+  }
 }
 cleanUpOldMessages();
 setInterval(cleanUpOldMessages, DAY).unref();
 
-// Digest, nudges and window warnings, every few minutes.
+// Digest, nudges and window warnings for every connected shop, every few minutes.
 async function runChecks() {
-  if (!isEnabled()) return;
-  try {
-    for (const reply of runScheduledChecks({ store, settings, options })) {
-      await sendOutgoing(reply);
+  for (const { id } of database.listShops()) {
+    const s = shop(id);
+    if (!s.connected || !s.isEnabled()) continue;
+    try {
+      for (const reply of runScheduledChecks({ store: s.store, settings: s.getSettings(), options: s.options })) {
+        await s.sendOutgoing(reply);
+      }
+    } catch (err) {
+      console.error(`Scheduled checks failed for shop ${id}:`, err);
     }
-  } catch (err) {
-    console.error("Scheduled checks failed:", err);
   }
 }
 setInterval(runChecks, Number(CHECK_EVERY_MINUTES) * 60 * 1000).unref();
@@ -151,12 +136,12 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, enabled: isEnabled() }));
+    return res.end(JSON.stringify({ ok: true, enabled: demo.isEnabled() }));
   }
 
   if (req.method === "GET" && url.pathname === "/shop") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    return res.end(shopPage(settings, shopNumber));
+    return res.end(shopPage(demo.getSettings(), demo.shopNumber));
   }
 
   try {
@@ -175,32 +160,31 @@ const server = http.createServer(async (req, res) => {
 const webhookContext = {
   verifyToken: VERIFY_TOKEN,
   appSecret: APP_SECRET,
-  store,
-  floristId,
-  options,
-  getSettings: () => settings,
-  isEnabled,
-  sendOutgoing,
+  // Finds the shop from the phone number ID on each event.
+  shopFor(phoneNumberId) {
+    const connection = database.connectionForNumber(phoneNumberId);
+    return connection ? shop(connection.shop_id) : null;
+  },
 };
 
 const adminContext = {
-  store,
+  store: demo.store,
   password: ADMIN_PASSWORD,
   secret: APP_SECRET,
-  floristId,
-  shopNumber: shopNumber ? `+${shopNumber}` : "",
-  forms: flowIds.wedding || flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
-  templates: Boolean(templateNames.floristAlert || templateNames.customerFollowUp),
-  getSettings: () => settings,
-  saveSettings,
-  isEnabled,
-  setEnabled,
+  floristId: demo.floristId,
+  shopNumber: demo.shopNumber ? `+${demo.shopNumber}` : "",
+  forms: demo.flowIds.wedding || demo.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
+  templates: Boolean(demo.templateNames.floristAlert || demo.templateNames.customerFollowUp),
+  getSettings: demo.getSettings,
+  saveSettings: demo.saveSettings,
+  isEnabled: demo.isEnabled,
+  setEnabled: demo.setEnabled,
   // For the inbox
-  followUpTemplate: templateNames.customerFollowUp ?? null,
+  followUpTemplate: demo.templateNames.customerFollowUp ?? null,
   templateLanguage: TEMPLATE_LANGUAGE,
-  sendToCustomer: (waId, reply) => sendOutgoing({ ...reply, to: waId }),
-  uploadMedia,
-  fetchMedia,
+  sendToCustomer: (waId, reply) => demo.sendOutgoing({ ...reply, to: waId }),
+  uploadMedia: demo.uploadMedia,
+  fetchMedia: demo.fetchMedia,
 };
 
 function send(res, status, body) {
@@ -217,195 +201,6 @@ function readBody(req) {
   });
 }
 
-// Template parameters can't contain new lines or long runs of spaces.
-function templateText(value) {
-  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, 200) || "-";
-}
-
-// Turn an outgoing message into a WhatsApp Cloud API request body.
-function toPayload(to, reply, mediaId) {
-  const base = { messaging_product: "whatsapp", to };
-
-  switch (reply.kind) {
-    case "list":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "list",
-          body: { text: reply.body },
-          ...(reply.footer ? { footer: { text: reply.footer } } : {}),
-          action: { button: reply.button, sections: reply.sections },
-        },
-      };
-
-    case "buttons":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: reply.body },
-          action: { buttons: reply.buttons.map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
-        },
-      };
-
-    case "flow":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "flow",
-          body: { text: reply.body },
-          action: {
-            name: "flow",
-            parameters: {
-              flow_message_version: "3",
-              flow_token: reply.token,
-              flow_id: reply.flowId,
-              flow_cta: reply.cta,
-              flow_action: "navigate",
-              flow_action_payload: { screen: reply.screen },
-              ...(reply.mode === "draft" ? { mode: "draft" } : {}),
-            },
-          },
-        },
-      };
-
-    case "template":
-      return {
-        ...base,
-        type: "template",
-        template: {
-          name: reply.name,
-          language: { code: reply.language ?? TEMPLATE_LANGUAGE },
-          components: [{ type: "body", parameters: reply.params.map((p) => ({ type: "text", text: templateText(p) })) }],
-        },
-      };
-
-    case "image":
-      return { ...base, type: "image", image: { id: mediaId, ...(reply.caption ? { caption: reply.caption } : {}) } };
-
-    default:
-      return {
-        ...base,
-        ...(reply.replyTo ? { context: { message_id: reply.replyTo } } : {}),
-        type: "text",
-        text: { body: reply.body },
-      };
-  }
-}
-
-async function graph(path, init = {}) {
-  if (!accessToken) return { ok: false, result: { error: { message: "This shop has no WhatsApp number connected" } } };
-  const response = await fetch(`${GRAPH}${path}`, {
-    ...init,
-    headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) },
-  });
-  const result = await response.json().catch(() => ({}));
-  return { ok: response.ok, result };
-}
-
-// Looks up a WhatsApp media ID and downloads the file. Returns { mimeType, bytes }.
-async function fetchMedia(mediaId) {
-  const info = await graph(`/${encodeURIComponent(mediaId)}`);
-  if (!info.ok || !info.result.url) throw new Error(`Couldn't look up media: ${JSON.stringify(info.result)}`);
-  const file = await fetch(info.result.url, { headers: { Authorization: `Bearer ${accessToken}` } });
-  if (!file.ok) throw new Error(`Couldn't download media: ${file.status}`);
-  return { mimeType: info.result.mime_type ?? "image/jpeg", bytes: Buffer.from(await file.arrayBuffer()) };
-}
-
-// Uploads a file so the shop number can send it. Returns the new media ID.
-async function uploadMedia(bytes, mimeType) {
-  const form = new FormData();
-  form.append("messaging_product", "whatsapp");
-  form.append("type", mimeType);
-  form.append("file", new Blob([bytes], { type: mimeType }), mimeType === "image/png" ? "photo.png" : "photo.jpg");
-  const upload = await graph(`/${phoneNumberId}/media`, { method: "POST", body: form });
-  if (!upload.ok) throw new Error(`Couldn't upload media: ${JSON.stringify(upload.result)}`);
-  return upload.result.id;
-}
-
-// Incoming photos have a media ID for the sender's chat. To pass a photo on,
-// download it from Meta and upload it again for the shop number to send.
-async function copyMedia(incomingMediaId) {
-  const { mimeType, bytes } = await fetchMedia(incomingMediaId);
-  return uploadMedia(bytes, mimeType);
-}
-
-// Sends one outgoing message. Returns { ok, id } so callers like the inbox can report problems.
-async function sendOutgoing(reply, defaultTo) {
-  let message = reply;
-  let to = reply.to ?? defaultTo;
-
-  if (reply.to === "florist") {
-    if (!floristId) return { ok: false, error: "no_florist" };
-    to = floristId;
-
-    // Free-form messages to the florist need them to have messaged the shop in the last 24 hours.
-    const lastFromFlorist = store.lastInboundAt(floristId);
-    const windowOpen = lastFromFlorist && Date.now() - lastFromFlorist < DAY;
-    if (!windowOpen) {
-      if (templateNames.floristAlert && reply.templateFallback) {
-        message = { ...reply, kind: "template", name: templateNames.floristAlert, params: reply.templateFallback.params };
-      } else {
-        console.warn(
-          "Can't alert the florist: their 24-hour window is closed. Send any message from the florist's phone " +
-            "to the shop number, or add an approved florist alert template."
-        );
-        return { ok: false, error: "florist_window_closed" };
-      }
-    }
-  }
-
-  let mediaId;
-  if (message.kind === "image") {
-    if (message.uploadedMediaId) {
-      mediaId = message.uploadedMediaId;
-    } else {
-      try {
-        mediaId = await copyMedia(message.mediaId);
-      } catch (err) {
-        console.error("Couldn't pass on the photo:", err.message);
-        message = { ...message, kind: "text", body: `${message.caption || "A photo"} (the photo couldn't be passed on)` };
-      }
-    }
-  }
-
-  const { ok, result } = await graph(`/${phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(toPayload(to, message, mediaId)),
-  });
-
-  if (!ok) {
-    const code = result.error?.code;
-    if (code === 131047) console.error(`Send failed: ${to} hasn't messaged in 24 hours, so only templates can be sent.`);
-    else if (code === 131030) console.error(`Send failed: ${to} isn't in the test number's recipient list.`);
-    else console.error("Send failed:", JSON.stringify(result));
-    return { ok: false, error: "send_failed", code };
-  }
-
-  const sentId = result.messages?.[0]?.id ?? `out-${Date.now()}`;
-  const body =
-    message.kind === "template"
-      ? `Follow-up message: ${message.params.join(" | ")}`
-      : (message.body ?? message.caption ?? null);
-  const sender = message.sender ?? (to === floristId ? "system" : "assistant");
-  store.saveMessage({
-    id: sentId,
-    waId: to,
-    direction: "out",
-    type: message.kind,
-    body,
-    sender,
-    mediaId: message.kind === "image" ? mediaId : null,
-  });
-  if (reply.relay) store.saveRelay(sentId, reply.relay.customer, reply.relay.enquiryId);
-  console.log(`Sent ${message.kind} to ${to === floristId ? "the florist" : to}`);
-  return { ok: true, id: sentId };
-}
-
 server.listen(Number(PORT), () => {
   console.log(`Listening on http://localhost:${PORT}`);
   console.log(`Demo shop page: http://localhost:${PORT}/shop`);
@@ -414,14 +209,16 @@ server.listen(Number(PORT), () => {
       ? `Admin Console: http://localhost:${PORT}/admin  ·  Inbox: http://localhost:${PORT}/admin/inbox`
       : "Admin Console: set ADMIN_PASSWORD in .env to use it"
   );
-  console.log(phoneNumberId ? `WhatsApp number: connected (+${shopNumber || phoneNumberId})` : "WhatsApp number: not connected, so nothing can be sent");
-  console.log(`WhatsApp automation is ${isEnabled() ? "on" : "off"} (switch it in the Admin Console)`);
-  console.log(`Shop is currently ${isOpenNow(settings) ? "open" : "closed"} (UK time)`);
-  console.log(floristId ? `Florist relay: on (florist phone ${floristId})` : "Florist relay: off (no florist alert phone in the shop settings)");
-  console.log(
-    `Wedding form: ${flowIds.wedding ? `Flow ${flowIds.wedding} (${FLOW_MODE})` : "chat questions"}, ` +
-      `funeral form: ${flowIds.funeral ? `Flow ${flowIds.funeral} (${FLOW_MODE})` : "chat questions"}`
-  );
-  if (options.allowReset) console.log(`Test mode: send "reset" on WhatsApp to clear your conversation state`);
+  for (const { id, name } of database.listShops()) {
+    const s = shop(id);
+    console.log(
+      `Shop ${id} (${name}): ` +
+        (s.connected ? `WhatsApp +${s.shopNumber || s.phoneNumberId}` : "no WhatsApp number connected") +
+        `, automation ${s.isEnabled() ? "on" : "off"}, ${isOpenNow(s.getSettings()) ? "open" : "closed"} now, ` +
+        `florist relay ${s.floristId ? "on" : "off"}, ` +
+        `forms: ${s.flowIds.wedding || s.flowIds.funeral ? `Flows (${FLOW_MODE})` : "chat questions"}`
+    );
+  }
+  if (config.allowReset) console.log(`Test mode: send "reset" on WhatsApp to clear your conversation state`);
   runChecks();
 });
