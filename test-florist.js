@@ -8,7 +8,7 @@ import { formatPhone, handleFloristMessage } from "./florist.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openStore } from "./store.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const FLORIST = "447700900999";
 const CUSTOMER = "447700900001";
 const baseOptions = { floristEnabled: true, nudgeAfterMinutes: 120 };

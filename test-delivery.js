@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { checkDelivery, findPostcodeInText, nextDeliveryDay, normalisePostcode } from "./delivery.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 
 const known = {
   "RH13 1EE": { postcode: "RH13 1EE", outcode: "RH13", area: "Horsham" },

@@ -7,7 +7,7 @@ import { detectIntent, findProductMention, handleIncoming, menuMessage } from ".
 import { formatOpeningHours } from "./hours.js";
 import { openStore } from "./store.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const deliveryLookups = {
   postcode: async (pc) => (pc === "RH13 1EE" ? { postcode: pc, outcode: "RH13", area: "Horsham" } : null),
   outcode: async () => null,

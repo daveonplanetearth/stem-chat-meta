@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { closedMessage, isOpenNow, nextOpening, openMessage } from "./hours.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 
 // UK times in October 2026 (BST = UTC+1) and November 2026 (GMT = UTC+0)
 const tuesday7am = new Date("2026-10-20T06:00:00Z");

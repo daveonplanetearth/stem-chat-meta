@@ -8,7 +8,7 @@ import { handleIncoming } from "./conversation.js";
 import { conversationDetail, conversationList, handleInbox, recordAppEcho, renderInboxPage, waitingCount, windowInfo } from "./inbox.js";
 import { openStore } from "./store.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const CUSTOMER = "447700900301";
 const OTHER = "447700900302";
 const FLORIST = "447700900999";

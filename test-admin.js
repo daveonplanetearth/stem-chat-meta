@@ -9,7 +9,7 @@ import { DEMO_PREFIX, generateDemoData, seedStore } from "./seed-demo.js";
 import { formatMinutes, summarise } from "./stats.js";
 import { openStore } from "./store.js";
 
-const settings = JSON.parse(fs.readFileSync(new URL("./settings.json", import.meta.url), "utf8"));
+const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const now = new Date("2026-10-24T17:00:00Z");
 const HOUR = 60 * 60 * 1000;
 
