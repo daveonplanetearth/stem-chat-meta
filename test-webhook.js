@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { openStore } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 import { handleEvent, handleWebhook, isFromMeta } from "./webhook.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
@@ -89,7 +89,7 @@ const quiet = async (fn) => {
 };
 
 await test("verification answers Meta's challenge only with the right token", async () => {
-  const { ctx } = fakeCtx(openStore(":memory:"));
+  const { ctx } = fakeCtx(newShopStore());
   const ok = await quiet(() =>
     call(ctx, "GET", `/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=12345`)
   );
@@ -99,7 +99,7 @@ await test("verification answers Meta's challenge only with the right token", as
 });
 
 await test("other paths are left for the rest of the server", async () => {
-  const { ctx } = fakeCtx(openStore(":memory:"));
+  const { ctx } = fakeCtx(newShopStore());
   const r = await call(ctx, "GET", "/shop");
   assert.equal(r.handled, false);
   assert.equal(r.status, null);
@@ -114,7 +114,7 @@ await test("signatures are checked against the app secret", () => {
 });
 
 await test("a badly signed event is refused and nothing is saved or sent", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);
   const r = await quiet(() => call(ctx, "POST", "/webhook", textFrom(CUSTOMER, "hello"), "sha256=forged"));
   assert.equal(r.status, 401);
@@ -123,7 +123,7 @@ await test("a badly signed event is refused and nothing is saved or sent", async
 });
 
 await test("a signed customer message gets 200, is saved and answered", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);
   const r = await quiet(() => call(ctx, "POST", "/webhook", textFrom(CUSTOMER, "hello")));
   assert.deepEqual([r.handled, r.status], [true, 200]);
@@ -134,13 +134,13 @@ await test("a signed customer message gets 200, is saved and answered", async ()
 });
 
 await test("other methods get 405", async () => {
-  const { ctx } = fakeCtx(openStore(":memory:"));
+  const { ctx } = fakeCtx(newShopStore());
   const r = await call(ctx, "PUT", "/webhook");
   assert.equal(r.status, 405);
 });
 
 await test("the florist's messages go to the florist relay, not the customer conversation", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx } = fakeCtx(store);
   await quiet(() => handleEvent(textFrom(FLORIST, "hi", "Sally"), ctx));
   assert.equal(store.customerName(FLORIST), null);
@@ -149,7 +149,7 @@ await test("the florist's messages go to the florist relay, not the customer con
 });
 
 await test("when switched off, customer messages are saved but nothing is sent", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store, { isEnabled: () => false });
   await quiet(() => handleEvent(textFrom(CUSTOMER, "hello"), ctx));
   assert.equal(sent.length, 0);
@@ -157,7 +157,7 @@ await test("when switched off, customer messages are saved but nothing is sent",
 });
 
 await test("a message Meta delivers twice is handled once", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);
   const once = textFrom(CUSTOMER, "hello");
   await quiet(() => handleEvent(once, ctx));
@@ -168,7 +168,7 @@ await test("a message Meta delivers twice is handled once", async () => {
 });
 
 await test("replies typed in the WhatsApp Business app are recorded once, as the team", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);
   const echo = event({
     message_echoes: [{ from: "447700900100", to: CUSTOMER, id: "wamid.echo1", timestamp: "1792486800", type: "text", text: { body: "See you at 3" } }],
@@ -182,7 +182,7 @@ await test("replies typed in the WhatsApp Business app are recorded once, as the
 });
 
 await test("delivery statuses are logged without saving or sending anything", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);
   await quiet(() =>
     handleEvent(event({ statuses: [{ id: "wamid.out1", status: "failed", errors: [{ code: 131047 }] }, { id: "wamid.out2", status: "read" }] }), ctx)

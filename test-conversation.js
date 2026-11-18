@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { detectIntent, findProductMention, handleIncoming, menuMessage } from "./conversation.js";
 import { formatOpeningHours } from "./hours.js";
-import { openStore } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const deliveryLookups = {
@@ -19,7 +19,7 @@ const saturday6pm = new Date("2026-10-24T17:00:00Z");
 
 let counter = 0;
 function makeChat({ allowReset = false } = {}) {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const contact = { profile: { name: "Emma" } };
   const from = "447700900001";
   return {

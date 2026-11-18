@@ -1,10 +1,11 @@
 // Prints the most recent messages from the database. Run: npm run messages
 // Optional: npm run messages -- 50   (show 50 instead of 20)
 
-import { openStore } from "./store.js";
+import { openDatabase } from "./store.js";
 
 const limit = Number(process.argv[2]) || 20;
-const store = openStore(process.env.DB_PATH || "data/florist.db");
+const database = openDatabase(process.env.DB_PATH || "data/florist.db");
+const store = database.forShop(database.firstShopId());
 const rows = store.recentMessages(limit).reverse();
 
 if (rows.length === 0) {

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { parseSettingsForm } from "./admin.js";
 import { handleIncoming } from "./conversation.js";
 import { conversationDetail, conversationList, handleInbox, recordAppEcho, renderInboxPage, waitingCount, windowInfo } from "./inbox.js";
-import { openStore } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const CUSTOMER = "447700900301";
@@ -84,7 +84,7 @@ await test("reply window: open for 24 hours after the customer's last message", 
 });
 
 await test("handing over creates an enquiry even without the phone relay, so it shows as waiting", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", tuesday10am);
   assert.equal(waitingCount(store), 1);
   const [c] = conversationList(store, { now: tuesday10am });
@@ -94,7 +94,7 @@ await test("handing over creates an enquiry even without the phone relay, so it 
 });
 
 await test("list puts waiting conversations first, hides the florist, and labels who spoke last", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, OTHER, "Hello", tuesday10am, "Ann Lee"); // assistant greets; nothing waiting
   await customerSays(store, CUSTOMER, "Do you do weddings?", new Date(tuesday10am.getTime() - HOUR)); // waiting
   store.saveMessage({ id: "f1", waId: FLORIST, direction: "in", type: "text", body: "list", at: tuesday10am, sender: "florist" });
@@ -106,7 +106,7 @@ await test("list puts waiting conversations first, hides the florist, and labels
 });
 
 await test("waiting conversations preview what the customer said, not the assistant's reply", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Hi, do you have sunflowers this week?", tuesday10am);
   store.saveMessage({ id: "out1", waId: CUSTOMER, direction: "out", type: "list", body: "Thanks for your message!", at: new Date(tuesday10am.getTime() + 1000) });
   const [c] = conversationList(store, { now: tuesday10am });
@@ -116,7 +116,7 @@ await test("waiting conversations preview what the customer said, not the assist
 });
 
 await test("conversation detail has messages with senders, photos and the enquiry details", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Hello", tuesday10am);
   await handleIncoming({
     message: {
@@ -149,7 +149,7 @@ await test("conversation detail has messages with senders, photos and the enquir
 });
 
 await test("replying sends from the shop, marks it answered and pauses the assistant", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
   const { ctx, sent } = fakeCtx(store);
   const r = await call(ctx, "POST", `/admin/api/conversations/${CUSTOMER}/reply`, { text: "  Hi Emma!  " });
@@ -160,7 +160,7 @@ await test("replying sends from the shop, marks it answered and pauses the assis
 });
 
 await test("replies are refused when empty, when the window has closed, or without the inbox header", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Hello", new Date(Date.now() - 25 * HOUR));
   const { ctx, sent } = fakeCtx(store);
   assert.equal((await call(ctx, "POST", `/admin/api/conversations/${CUSTOMER}/reply`, { text: " " })).json.error, "empty");
@@ -171,7 +171,7 @@ await test("replies are refused when empty, when the window has closed, or witho
 });
 
 await test("photos: checks type and size, uploads, then sends", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Hello", new Date(Date.now() - HOUR));
   const { ctx, sent, uploads } = fakeCtx(store);
   const path = `/admin/api/conversations/${CUSTOMER}/photo`;
@@ -185,7 +185,7 @@ await test("photos: checks type and size, uploads, then sends", async () => {
 });
 
 await test("follow-up template, hand back and mark as done", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
   const none = fakeCtx(store);
   assert.equal((await call(none.ctx, "POST", `/admin/api/conversations/${CUSTOMER}/follow-up`)).json.error, "no_template");
@@ -202,7 +202,7 @@ await test("follow-up template, hand back and mark as done", async () => {
 });
 
 await test("deleting a conversation removes only that customer", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
   await customerSays(store, OTHER, "Hello", new Date(Date.now() - HOUR), "Ann Lee");
   const { ctx } = fakeCtx(store);
@@ -215,7 +215,7 @@ await test("deleting a conversation removes only that customer", async () => {
 });
 
 await test("the conversation list and detail are available as data", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
   const { ctx } = fakeCtx(store);
   const list = await call(ctx, "GET", "/admin/api/conversations", null, {});
@@ -226,7 +226,7 @@ await test("the conversation list and detail are available as data", async () =>
 });
 
 await test("photos are shown through the server, and missing ones give a 404", async () => {
-  const { ctx } = fakeCtx(openStore(":memory:"));
+  const { ctx } = fakeCtx(newShopStore());
   const ok = await call(ctx, "GET", "/admin/media/media.ok", null, {});
   assert.equal(ok.status, 200);
   assert.equal(ok.headers["Content-Type"], "image/jpeg");
@@ -236,7 +236,7 @@ await test("photos are shown through the server, and missing ones give a 404", a
 });
 
 await test("replies typed in the WhatsApp Business app are recorded once, as the team", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", tuesday10am);
   const echo = { from: "15551234567", to: CUSTOMER, id: "wamid.echo1", type: "text", text: { body: "Hi from the shop" } };
   assert.equal(recordAppEcho(store, echo, tuesday10am), true);
@@ -256,7 +256,7 @@ await test("the inbox page is served with its script, and its settings can't bre
   assert.ok(!html.includes("</script><b>x"));
   assert.match(html, /class="inbox has-selection"/);
   assert.match(html, /aria-current="page">Inbox/);
-  const { ctx } = fakeCtx(openStore(":memory:"));
+  const { ctx } = fakeCtx(newShopStore());
   const script = await call(ctx, "GET", "/admin/inbox.js", null, {});
   assert.match(script.headers["Content-Type"], /javascript/);
   const pageRes = await call(ctx, "GET", `/admin/inbox/${CUSTOMER}`, null, {});

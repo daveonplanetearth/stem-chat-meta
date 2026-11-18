@@ -14,7 +14,7 @@ import { handleAdmin } from "./admin.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { shopPage } from "./shop-page.js";
-import { openStore } from "./store.js";
+import { openDatabase } from "./store.js";
 import { handleWebhook } from "./webhook.js";
 
 const {
@@ -72,7 +72,9 @@ function saveSettings(updated) {
   settings = updated;
 }
 
-const store = openStore(DB_PATH);
+// Until webhooks are routed by shop (B0 step 5), the server runs as the first shop.
+const database = openDatabase(DB_PATH);
+const store = database.forShop(database.firstShopId(settings.shopName));
 
 // The Admin Console's on/off switch, remembered in the database.
 const isEnabled = () => store.getKv("whatsapp_enabled") !== "false";

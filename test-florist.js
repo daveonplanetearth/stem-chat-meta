@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { handleIncoming } from "./conversation.js";
 import { formatPhone, handleFloristMessage } from "./florist.js";
 import { runScheduledChecks } from "./scheduler.js";
-import { openStore } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const FLORIST = "447700900999";
@@ -34,7 +34,7 @@ function deliver(store, outgoing, at) {
 }
 
 function setup(options = {}) {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const opts = { ...baseOptions, ...options };
   const contact = { profile: { name: "Emma Brown" } };
   return {

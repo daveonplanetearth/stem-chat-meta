@@ -16,7 +16,7 @@ import { pathToFileURL } from "node:url";
 import { OPTIONS, formatDate } from "./flows.js";
 import { isOpenNow } from "./hours.js";
 import { londonParts } from "./time.js";
-import { openStore } from "./store.js";
+import { openDatabase } from "./store.js";
 
 export const DEMO_PREFIX = "4477009001";
 
@@ -211,7 +211,8 @@ export function seedStore(store, data) {
 // Run from the command line.
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  const store = openStore(process.env.DB_PATH || "data/florist.db");
+  const database = openDatabase(process.env.DB_PATH || "data/florist.db");
+  const store = database.forShop(database.firstShopId());
   const settingsPath = path.resolve(process.env.SETTINGS_PATH || "settings.json");
   const settings = JSON.parse(fs.readFileSync(fs.existsSync(settingsPath) ? settingsPath : "settings.json", "utf8"));
 

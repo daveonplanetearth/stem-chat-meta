@@ -76,7 +76,176 @@ export const MIGRATIONS = [
       addColumns(db, "messages", { sender: "TEXT", media_id: "TEXT" });
     },
   },
+  {
+    version: 2,
+    name: "Shops",
+    // One database for many florists. Adds shops, their settings and WhatsApp connections, and
+    // rebuilds every demo table with a shop_id. Data from the single-shop demo becomes shop 1.
+    up(db) {
+      db.exec(`
+        CREATE TABLE shops (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          name         TEXT NOT NULL,
+          status       TEXT NOT NULL DEFAULT 'invited' CHECK (status IN
+                         ('invited', 'signed_up', 'details_done', 'connecting', 'connected', 'live', 'disconnected')),
+          approved_at  TEXT,
+          timezone     TEXT NOT NULL DEFAULT 'Europe/London',
+          created_at   TEXT NOT NULL
+        );
+
+        -- Replaces settings.json. Lists and objects are stored as JSON text.
+        CREATE TABLE shop_settings (
+          shop_id                  INTEGER PRIMARY KEY REFERENCES shops (id),
+          opening_hours            TEXT,
+          closed_days              TEXT,
+          delivery_zones           TEXT,
+          greeting                 TEXT,
+          never_say                TEXT,
+          quiet_hours_after_reply  INTEGER NOT NULL DEFAULT 12,
+          town                     TEXT,
+          collection_address       TEXT,
+          usual_reply_time         TEXT,
+          florist_alert_phone      TEXT,
+          extra                    TEXT,
+          updated_at               TEXT NOT NULL
+        );
+
+        -- A shop's WhatsApp number. Old connections are kept, marked disconnected.
+        -- The token is encrypted (see tokens.js); key_id says which key encrypted it.
+        CREATE TABLE whatsapp_connections (
+          id               INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id          INTEGER NOT NULL REFERENCES shops (id),
+          status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disconnected')),
+          waba_id          TEXT NOT NULL,
+          phone_number_id  TEXT NOT NULL,
+          display_number   TEXT,
+          verified_name    TEXT,
+          token_encrypted  TEXT,
+          key_id           TEXT,
+          connected_at     TEXT NOT NULL,
+          disconnected_at  TEXT,
+          deadline_at      TEXT,
+          health           TEXT NOT NULL DEFAULT 'green' CHECK (health IN ('green', 'amber', 'red')),
+          last_webhook_at  TEXT,
+          flow_ids         TEXT,
+          template_names   TEXT
+        );
+        -- One active connection per shop, and a number or WhatsApp account can't be active for two shops.
+        CREATE UNIQUE INDEX one_active_connection_per_shop ON whatsapp_connections (shop_id) WHERE status = 'active';
+        CREATE UNIQUE INDEX active_phone_number ON whatsapp_connections (phone_number_id) WHERE status = 'active';
+        CREATE UNIQUE INDEX active_waba ON whatsapp_connections (waba_id) WHERE status = 'active';
+      `);
+
+      const hasDemoData = Object.keys(SHOP_TABLES).some(
+        (table) => db.prepare(`SELECT EXISTS (SELECT 1 FROM ${table}) AS found`).get().found
+      );
+      if (hasDemoData) {
+        db.exec(`
+          INSERT INTO shops (id, name, status, approved_at, created_at)
+          VALUES (1, 'Demo shop', 'live', strftime('%Y-%m-%dT%H:%M:%fZ'), strftime('%Y-%m-%dT%H:%M:%fZ'))
+        `);
+      }
+
+      for (const [table, { columns, create, indexes = [] }] of Object.entries(SHOP_TABLES)) {
+        db.exec(create(`${table}_new`));
+        db.exec(`
+          INSERT INTO ${table}_new (shop_id, ${columns})
+          SELECT 1, ${columns} FROM ${table} ORDER BY rowid
+        `);
+        db.exec(`DROP TABLE ${table}`);
+        db.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`);
+        for (const index of indexes) db.exec(index);
+      }
+    },
+  },
 ];
+
+// The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.
+const SHOP_TABLES = {
+  customers: {
+    columns: "wa_id, name, first_seen, last_seen",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        shop_id     INTEGER NOT NULL REFERENCES shops (id),
+        wa_id       TEXT NOT NULL,
+        name        TEXT,
+        first_seen  TEXT NOT NULL,
+        last_seen   TEXT NOT NULL,
+        PRIMARY KEY (shop_id, wa_id)
+      )`,
+  },
+  messages: {
+    columns: "id, wa_id, direction, type, body, created_at, sender, media_id",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        shop_id     INTEGER NOT NULL REFERENCES shops (id),
+        id          TEXT NOT NULL,
+        wa_id       TEXT NOT NULL,
+        direction   TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+        type        TEXT NOT NULL,
+        body        TEXT,
+        created_at  TEXT NOT NULL,
+        sender      TEXT,
+        media_id    TEXT,
+        PRIMARY KEY (shop_id, id)
+      )`,
+    indexes: [`CREATE INDEX messages_by_customer ON messages (shop_id, wa_id, created_at)`],
+  },
+  conversation_state: {
+    columns: "wa_id, awaiting, last_greeting_at, handover_until, handover_reason",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        shop_id           INTEGER NOT NULL REFERENCES shops (id),
+        wa_id             TEXT NOT NULL,
+        awaiting          TEXT,
+        last_greeting_at  TEXT,
+        handover_until    TEXT,
+        handover_reason   TEXT,
+        PRIMARY KEY (shop_id, wa_id)
+      )`,
+  },
+  enquiries: {
+    columns:
+      "id, wa_id, type, details, status, created_at, answered_at, last_nudged_at, window_warned_at, arrived_while_open",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        shop_id             INTEGER NOT NULL REFERENCES shops (id),
+        wa_id               TEXT NOT NULL,
+        type                TEXT NOT NULL,
+        details             TEXT,
+        status              TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered')),
+        created_at          TEXT NOT NULL,
+        answered_at         TEXT,
+        last_nudged_at      TEXT,
+        window_warned_at    TEXT,
+        arrived_while_open  INTEGER
+      )`,
+    indexes: [`CREATE INDEX enquiries_by_status ON enquiries (shop_id, status, created_at)`],
+  },
+  relay_messages: {
+    columns: "alert_id, wa_id, enquiry_id, created_at",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        shop_id     INTEGER NOT NULL REFERENCES shops (id),
+        alert_id    TEXT NOT NULL,
+        wa_id       TEXT NOT NULL,
+        enquiry_id  INTEGER,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (shop_id, alert_id)
+      )`,
+  },
+  kv: {
+    columns: "key, value",
+    create: (name) => `
+      CREATE TABLE ${name} (
+        shop_id  INTEGER NOT NULL REFERENCES shops (id),
+        key      TEXT NOT NULL,
+        value    TEXT,
+        PRIMARY KEY (shop_id, key)
+      )`,
+  },
+};
 
 // Adds the columns a table doesn't have yet.
 function addColumns(db, table, columns) {
@@ -111,6 +280,8 @@ export function migrate(db, { dbPath = ":memory:", migrations = MIGRATIONS, now 
     db.exec("BEGIN IMMEDIATE");
     try {
       migration.up(db);
+      const broken = db.prepare("PRAGMA foreign_key_check").all();
+      if (broken.length > 0) throw new Error(`${broken.length} rows point at missing rows, e.g. in ${broken[0].table}`);
       db.exec(`PRAGMA user_version = ${Number(migration.version)}`);
       db.exec("COMMIT");
     } catch (err) {

@@ -7,7 +7,7 @@ import { parseSettingsForm, renderDashboard, renderLogin, signSession, verifySes
 import { handleIncoming } from "./conversation.js";
 import { DEMO_PREFIX, generateDemoData, seedStore } from "./seed-demo.js";
 import { formatMinutes, summarise } from "./stats.js";
-import { openStore } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const now = new Date("2026-10-24T17:00:00Z");
@@ -89,7 +89,7 @@ await test("formats minutes for the summary", () => {
 });
 
 await test("summary counts enquiries, ones caught while closed, and reply times", () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const tuesday10am = new Date("2026-10-20T09:00:00Z"); // open
   const saturday8pm = new Date("2026-10-17T19:00:00Z"); // closed
   store.upsertCustomer("447700900201", "Ann", tuesday10am);
@@ -125,7 +125,7 @@ await test("demo data: about a third arrive while the shop is closed", () => {
 });
 
 await test("when switched off, messages are saved but nothing is sent", async () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   const message = { from: "447700900203", id: "wamid.off1", type: "text", text: { body: "Hello" } };
   const replies = await handleIncoming({
     message,
@@ -159,7 +159,7 @@ await test("demo data: realistic, all answered and over a day old", () => {
 });
 
 await test("demo data: seeds the store without open enquiries, and clears cleanly", () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   store.upsertCustomer("447911123456", "Real Customer", now);
   store.saveMessage({ id: "real1", waId: "447911123456", direction: "in", type: "text", body: "hi", at: now });
 
@@ -179,7 +179,7 @@ await test("demo data: seeds the store without open enquiries, and clears cleanl
 });
 
 await test("dashboard and login pages render with escaped content", () => {
-  const store = openStore(":memory:");
+  const store = newShopStore();
   seedStore(store, generateDemoData({ settings, now }));
   const evil = { ...settings, shopName: "<script>alert(1)</script>" };
   const html = renderDashboard({

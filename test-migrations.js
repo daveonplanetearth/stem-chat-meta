@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS, migrate, schemaVersion } from "./migrations.js";
-import { openStore } from "./store.js";
+import { openDatabase } from "./store.js";
 
 const LATEST = MIGRATIONS.at(-1).version;
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), "florist-migrations-"));
@@ -138,9 +138,69 @@ try {
     assert.throws(() => migrate(db), /only knows up to version/);
   });
 
+  test("demo data becomes shop 1, keeping every row, enquiry number and message order", () => {
+    const file = path.join(folder, "shops.db");
+    const db = makeOldDatabase(file);
+    db.exec(`
+      INSERT INTO messages VALUES ('m2', '447700900001', 'out', 'text', 'Hi Emma', '2026-10-20T09:00:00.000Z');
+      INSERT INTO enquiries (id, wa_id, type, created_at) VALUES (7, '447700900001', 'wedding', '2026-10-20T09:00:00.000Z');
+    `);
+    quiet(() => migrate(db, { dbPath: file, now }));
+    const shops = db.prepare("SELECT id, name, status, approved_at FROM shops").all();
+    assert.equal(shops.length, 1);
+    assert.deepEqual([shops[0].id, shops[0].status], [1, "live"]);
+    assert.ok(shops[0].approved_at);
+    for (const table of ["customers", "messages", "enquiries", "kv"]) {
+      assert.ok(columns(db, table).includes("shop_id"), `${table} has no shop_id`);
+      const rows = db.prepare(`SELECT shop_id FROM ${table}`).all();
+      assert.ok(rows.length > 0 && rows.every((r) => r.shop_id === 1), `${table} rows not all in shop 1`);
+    }
+    // Same-time messages keep their order, so the conversation still reads the right way round.
+    assert.deepEqual(db.prepare("SELECT id FROM messages ORDER BY created_at, rowid").all().map((m) => m.id), ["m1", "m2"]);
+    assert.equal(db.prepare("SELECT id FROM enquiries").get().id, 7);
+    db.exec(`INSERT INTO enquiries (shop_id, wa_id, type, created_at) VALUES (1, 'x', 'general', '2026-11-18')`);
+    assert.equal(db.prepare("SELECT MAX(id) AS id FROM enquiries").get().id, 8);
+    db.close();
+  });
+
+  test("a new database starts with no shops", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM shops").get().n, 0);
+  });
+
+  test("rows must belong to a real shop, and message IDs are unique per shop", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db);
+    const insert = db.prepare(
+      `INSERT INTO messages (shop_id, id, wa_id, direction, type, created_at) VALUES (?, 'same', '1', 'in', 'text', 'now')`
+    );
+    assert.throws(() => insert.run(99), /FOREIGN KEY/);
+    db.exec(`INSERT INTO shops (id, name, created_at) VALUES (1, 'A', 'now'), (2, 'B', 'now')`);
+    insert.run(1);
+    insert.run(2);
+    assert.throws(() => insert.run(1), /UNIQUE/);
+  });
+
+  test("a number can only be actively connected to one shop", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db);
+    db.exec(`INSERT INTO shops (id, name, created_at) VALUES (1, 'A', 'now'), (2, 'B', 'now')`);
+    const connect = db.prepare(
+      `INSERT INTO whatsapp_connections (shop_id, waba_id, phone_number_id, connected_at) VALUES (?, ?, ?, 'now')`
+    );
+    connect.run(1, "waba.1", "pn.1");
+    assert.throws(() => connect.run(2, "waba.2", "pn.1"), /UNIQUE/);
+    assert.throws(() => connect.run(2, "waba.1", "pn.2"), /UNIQUE/);
+    assert.throws(() => connect.run(1, "waba.3", "pn.3"), /UNIQUE/);
+    db.exec(`UPDATE whatsapp_connections SET status = 'disconnected' WHERE shop_id = 1`);
+    connect.run(2, "waba.1", "pn.1");
+  });
+
   test("the store opens through migrations", () => {
     const file = path.join(folder, "store.db");
-    const store = quiet(() => openStore(file));
+    const database = quiet(() => openDatabase(file));
+    const store = database.forShop(database.createShop({ name: "Petal & Stem" }));
     store.saveMessage({ id: "s1", waId: "447700900002", direction: "in", type: "text", body: "Hi" });
     store.close();
     const db = new DatabaseSync(file, { readOnly: true });

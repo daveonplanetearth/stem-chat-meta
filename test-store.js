@@ -1,9 +1,10 @@
 // Offline tests for the database. Uses an in-memory database. Run: npm test
 
 import assert from "node:assert/strict";
-import { openStore } from "./store.js";
+import { openDatabase } from "./store.js";
+import { newShopStore } from "./test-helpers.js";
 
-const store = openStore(":memory:");
+const store = newShopStore();
 let passed = 0;
 function test(name, fn) {
   fn();
@@ -70,4 +71,61 @@ test("deletes old messages only", () => {
 });
 
 store.close();
+
+test("two shops with the same customer never see each other's data", () => {
+  const database = openDatabase(":memory:");
+  const a = database.forShop(database.createShop({ name: "Petal & Stem" }));
+  const b = database.forShop(database.createShop({ name: "Boulevard" }));
+  const emma = "447700900001";
+
+  a.upsertCustomer(emma, "Emma at A");
+  a.saveMessage({ id: "wamid.same", waId: emma, direction: "in", type: "text", body: "For A" });
+  a.setAwaiting(emma, "postcode");
+  a.setKv("whatsapp_enabled", "false");
+  const enquiryId = a.createEnquiry({ waId: emma, type: "wedding" });
+  a.saveRelay("alert.1", emma, enquiryId);
+
+  // The same message ID from Meta can arrive for both shops.
+  assert.equal(b.saveMessage({ id: "wamid.same", waId: emma, direction: "in", type: "text", body: "For B" }), true);
+  assert.equal(b.customerName(emma), null);
+  assert.deepEqual(b.conversationMessages(emma).map((m) => m.body), ["For B"]);
+  assert.equal(b.getState(emma).awaiting, null);
+  assert.equal(b.getKv("whatsapp_enabled"), null);
+  assert.equal(b.getEnquiry(enquiryId), null);
+  assert.equal(b.openEnquiries().length, 0);
+  assert.equal(b.findRelay("alert.1"), null);
+
+  b.deleteCustomer(emma);
+  assert.deepEqual(a.conversationMessages(emma).map((m) => m.body), ["For A"]);
+  assert.equal(a.customerName(emma), "Emma at A");
+  database.close();
+});
+
+test("a store can only be opened for a shop that exists", () => {
+  const database = openDatabase(":memory:");
+  assert.throws(() => database.forShop(1), /No shop with id 1/);
+  assert.equal(database.firstShopId("Petal & Stem"), 1);
+  assert.equal(database.firstShopId("Ignored"), 1);
+  assert.equal(database.getShop(1).name, "Petal & Stem");
+  database.close();
+});
+
+test("connections: one active per shop, found by phone number ID, token removed on disconnect", () => {
+  const database = openDatabase(":memory:");
+  const shop = database.createShop({ name: "Petal & Stem" });
+  const other = database.createShop({ name: "Boulevard" });
+  const connection = { wabaId: "waba.1", phoneNumberId: "pn.1", tokenEncrypted: "sealed", keyId: "k1" };
+
+  database.saveConnection({ shopId: shop, ...connection });
+  assert.equal(database.connectionForNumber("pn.1").shop_id, shop);
+  assert.throws(() => database.saveConnection({ shopId: other, ...connection }), /UNIQUE/);
+
+  assert.equal(database.disconnect(shop), true);
+  assert.equal(database.activeConnection(shop), null);
+  assert.equal(database.connectionForNumber("pn.1"), null);
+  database.saveConnection({ shopId: other, ...connection });
+  assert.equal(database.connectionForNumber("pn.1").shop_id, other);
+  database.close();
+});
+
 console.log(`\n${passed} tests passed`);

@@ -1,5 +1,8 @@
-// Storage for customers, messages, conversation state, enquiries and florist relay links,
-// using Node's built-in SQLite. One file on disk (data/florist.db by default).
+// Storage for shops, their WhatsApp connections, and each shop's customers, messages,
+// conversation state, enquiries and florist relay links, using Node's built-in SQLite.
+// One file on disk (data/florist.db by default).
+// openDatabase() gives the shop-level functions; database.forShop(id) gives the store the rest
+// of the app uses, where every query is limited to that one shop.
 // Swap for Postgres later without changing the rest of the code: keep the same function names.
 
 import fs from "node:fs";
@@ -9,7 +12,7 @@ import { migrate } from "./migrations.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
-export function openStore(dbPath = "data/florist.db") {
+export function openDatabase(dbPath = "data/florist.db") {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
@@ -21,99 +24,126 @@ export function openStore(dbPath = "data/florist.db") {
   // Update one field of a customer's conversation state, creating the row if needed.
   const setField = (column) =>
     db.prepare(`
-      INSERT INTO conversation_state (wa_id, ${column}) VALUES (?, ?)
-      ON CONFLICT (wa_id) DO UPDATE SET ${column} = excluded.${column}
+      INSERT INTO conversation_state (shop_id, wa_id, ${column}) VALUES (?, ?, ?)
+      ON CONFLICT (shop_id, wa_id) DO UPDATE SET ${column} = excluded.${column}
     `);
 
+  // Every statement takes the shop ID as its first parameter.
   const statements = {
     upsertCustomer: db.prepare(`
-      INSERT INTO customers (wa_id, name, first_seen, last_seen) VALUES (?, ?, ?, ?)
-      ON CONFLICT (wa_id) DO UPDATE SET name = COALESCE(excluded.name, customers.name), last_seen = excluded.last_seen
+      INSERT INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (shop_id, wa_id) DO UPDATE SET name = COALESCE(excluded.name, customers.name), last_seen = excluded.last_seen
     `),
-    getCustomer: db.prepare(`SELECT wa_id, name FROM customers WHERE wa_id = ?`),
+    getCustomer: db.prepare(`SELECT wa_id, name FROM customers WHERE shop_id = ? AND wa_id = ?`),
     saveMessage: db.prepare(`
-      INSERT OR IGNORE INTO messages (id, wa_id, direction, type, body, created_at, sender, media_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO messages (shop_id, id, wa_id, direction, type, body, created_at, sender, media_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     conversationMessages: db.prepare(`
       SELECT id, direction, type, body, created_at, sender, media_id FROM messages
-      WHERE wa_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+      WHERE shop_id = ? AND wa_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
     `),
-    latestEnquiry: db.prepare(`SELECT * FROM enquiries WHERE wa_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`),
+    latestEnquiry: db.prepare(
+      `SELECT * FROM enquiries WHERE shop_id = ? AND wa_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`
+    ),
     conversationList: db.prepare(`
       SELECT * FROM (
         SELECT c.wa_id, c.name,
-          (SELECT MAX(created_at) FROM messages m WHERE m.wa_id = c.wa_id) AS last_at,
-          (SELECT MAX(created_at) FROM messages m WHERE m.wa_id = c.wa_id AND m.direction = 'in') AS last_in,
-          (SELECT body FROM messages m WHERE m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_body,
-          (SELECT body FROM messages m WHERE m.wa_id = c.wa_id AND m.direction = 'in' ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_in_body,
-          (SELECT type FROM messages m WHERE m.wa_id = c.wa_id AND m.direction = 'in' ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_in_type,
-          (SELECT type FROM messages m WHERE m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_type,
+          (SELECT MAX(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id) AS last_at,
+          (SELECT MAX(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.direction = 'in') AS last_in,
+          (SELECT body FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_body,
+          (SELECT body FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.direction = 'in' ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_in_body,
+          (SELECT type FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.direction = 'in' ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_in_type,
+          (SELECT type FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_type,
           (SELECT COALESCE(sender, CASE direction WHEN 'in' THEN 'customer' ELSE 'assistant' END)
-             FROM messages m WHERE m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_sender,
-          (SELECT MIN(created_at) FROM enquiries e WHERE e.wa_id = c.wa_id AND e.status = 'open') AS waiting_since,
-          (SELECT type FROM enquiries e WHERE e.wa_id = c.wa_id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_type,
+             FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_sender,
+          (SELECT MIN(created_at) FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id AND e.status = 'open') AS waiting_since,
+          (SELECT type FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_type,
           s.handover_until, s.handover_reason
-        FROM customers c LEFT JOIN conversation_state s ON s.wa_id = c.wa_id
-        WHERE c.wa_id != ?
+        FROM customers c LEFT JOIN conversation_state s ON s.shop_id = c.shop_id AND s.wa_id = c.wa_id
+        WHERE c.shop_id = ? AND c.wa_id != ?
       ) WHERE last_at >= ?
       ORDER BY (waiting_since IS NULL), last_at DESC
       LIMIT ?
     `),
-    lastInboundAt: db.prepare(`SELECT MAX(created_at) AS at FROM messages WHERE wa_id = ? AND direction = 'in'`),
+    lastInboundAt: db.prepare(
+      `SELECT MAX(created_at) AS at FROM messages WHERE shop_id = ? AND wa_id = ? AND direction = 'in'`
+    ),
     getState: db.prepare(`
       SELECT awaiting, last_greeting_at, handover_until, handover_reason
-      FROM conversation_state WHERE wa_id = ?
+      FROM conversation_state WHERE shop_id = ? AND wa_id = ?
     `),
     setAwaiting: setField("awaiting"),
     setGreeted: setField("last_greeting_at"),
     setHandoverUntil: setField("handover_until"),
     setHandoverReason: setField("handover_reason"),
-    resetConversation: db.prepare(`DELETE FROM conversation_state WHERE wa_id = ?`),
+    resetConversation: db.prepare(`DELETE FROM conversation_state WHERE shop_id = ? AND wa_id = ?`),
     recentMessages: db.prepare(`
       SELECT m.created_at, m.direction, m.type, m.body, m.wa_id, c.name
-      FROM messages m LEFT JOIN customers c ON c.wa_id = m.wa_id
+      FROM messages m LEFT JOIN customers c ON c.shop_id = m.shop_id AND c.wa_id = m.wa_id
+      WHERE m.shop_id = ?
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
     `),
-    deleteOldMessages: db.prepare(`DELETE FROM messages WHERE created_at < ?`),
+    deleteOldMessages: db.prepare(`DELETE FROM messages WHERE shop_id = ? AND created_at < ?`),
 
     createEnquiry: db.prepare(
-      `INSERT INTO enquiries (wa_id, type, details, created_at, arrived_while_open) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO enquiries (shop_id, wa_id, type, details, created_at, arrived_while_open) VALUES (?, ?, ?, ?, ?, ?)`
     ),
-    getEnquiry: db.prepare(`SELECT * FROM enquiries WHERE id = ?`),
+    getEnquiry: db.prepare(`SELECT * FROM enquiries WHERE shop_id = ? AND id = ?`),
     latestOpenEnquiry: db.prepare(`
-      SELECT * FROM enquiries WHERE wa_id = ? AND status = 'open' AND created_at >= ?
+      SELECT * FROM enquiries WHERE shop_id = ? AND wa_id = ? AND status = 'open' AND created_at >= ?
       ORDER BY created_at DESC, id DESC LIMIT 1
     `),
     openEnquiries: db.prepare(`
-      SELECT e.*, c.name FROM enquiries e LEFT JOIN customers c ON c.wa_id = e.wa_id
-      WHERE e.status = 'open' ORDER BY e.created_at, e.id
+      SELECT e.*, c.name FROM enquiries e LEFT JOIN customers c ON c.shop_id = e.shop_id AND c.wa_id = e.wa_id
+      WHERE e.shop_id = ? AND e.status = 'open' ORDER BY e.created_at, e.id
     `),
     markAnswered: db.prepare(`
-      UPDATE enquiries SET status = 'answered', answered_at = ? WHERE wa_id = ? AND status = 'open'
+      UPDATE enquiries SET status = 'answered', answered_at = ? WHERE shop_id = ? AND wa_id = ? AND status = 'open'
     `),
-    markNudged: db.prepare(`UPDATE enquiries SET last_nudged_at = ? WHERE id = ?`),
-    markWindowWarned: db.prepare(`UPDATE enquiries SET window_warned_at = ? WHERE id = ?`),
-    updateDetails: db.prepare(`UPDATE enquiries SET details = ? WHERE id = ?`),
+    markNudged: db.prepare(`UPDATE enquiries SET last_nudged_at = ? WHERE shop_id = ? AND id = ?`),
+    markWindowWarned: db.prepare(`UPDATE enquiries SET window_warned_at = ? WHERE shop_id = ? AND id = ?`),
+    updateDetails: db.prepare(`UPDATE enquiries SET details = ? WHERE shop_id = ? AND id = ?`),
 
     saveRelay: db.prepare(`
-      INSERT OR REPLACE INTO relay_messages (alert_id, wa_id, enquiry_id, created_at) VALUES (?, ?, ?, ?)
+      INSERT OR REPLACE INTO relay_messages (shop_id, alert_id, wa_id, enquiry_id, created_at) VALUES (?, ?, ?, ?, ?)
     `),
-    findRelay: db.prepare(`SELECT * FROM relay_messages WHERE alert_id = ?`),
+    findRelay: db.prepare(`SELECT * FROM relay_messages WHERE shop_id = ? AND alert_id = ?`),
 
     enquiriesSince: db.prepare(`
-      SELECT e.*, c.name FROM enquiries e LEFT JOIN customers c ON c.wa_id = e.wa_id
-      WHERE e.created_at >= ? ORDER BY e.created_at DESC, e.id DESC
+      SELECT e.*, c.name FROM enquiries e LEFT JOIN customers c ON c.shop_id = e.shop_id AND c.wa_id = e.wa_id
+      WHERE e.shop_id = ? AND e.created_at >= ? ORDER BY e.created_at DESC, e.id DESC
     `),
     countInboundSince: db.prepare(`
-      SELECT COUNT(*) AS n FROM messages WHERE direction = 'in' AND created_at >= ? AND wa_id != ?
+      SELECT COUNT(*) AS n FROM messages WHERE shop_id = ? AND direction = 'in' AND created_at >= ? AND wa_id != ?
     `),
     customersSince: db.prepare(`
-      SELECT COUNT(DISTINCT wa_id) AS n FROM messages WHERE direction = 'in' AND created_at >= ? AND wa_id != ?
+      SELECT COUNT(DISTINCT wa_id) AS n FROM messages WHERE shop_id = ? AND direction = 'in' AND created_at >= ? AND wa_id != ?
     `),
 
-    getKv: db.prepare(`SELECT value FROM kv WHERE key = ?`),
-    setKv: db.prepare(`INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`),
+    getKv: db.prepare(`SELECT value FROM kv WHERE shop_id = ? AND key = ?`),
+    setKv: db.prepare(`
+      INSERT INTO kv (shop_id, key, value) VALUES (?, ?, ?)
+      ON CONFLICT (shop_id, key) DO UPDATE SET value = excluded.value
+    `),
+
+    // --- Shops and connections ---
+    createShop: db.prepare(`INSERT INTO shops (name, status, approved_at, timezone, created_at) VALUES (?, ?, ?, ?, ?)`),
+    getShop: db.prepare(`SELECT * FROM shops WHERE id = ?`),
+    listShops: db.prepare(`SELECT * FROM shops ORDER BY id`),
+    saveConnection: db.prepare(`
+      INSERT INTO whatsapp_connections
+        (shop_id, waba_id, phone_number_id, display_number, verified_name, token_encrypted, key_id, connected_at, deadline_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    activeConnection: db.prepare(`SELECT * FROM whatsapp_connections WHERE shop_id = ? AND status = 'active'`),
+    connectionForNumber: db.prepare(
+      `SELECT * FROM whatsapp_connections WHERE phone_number_id = ? AND status = 'active'`
+    ),
+    disconnect: db.prepare(`
+      UPDATE whatsapp_connections SET status = 'disconnected', disconnected_at = ?, token_encrypted = NULL, key_id = NULL
+      WHERE shop_id = ? AND status = 'active'
+    `),
   };
 
   const emptyState = { awaiting: null, last_greeting_at: null, handover_until: null, handover_reason: null };
@@ -123,180 +153,248 @@ export function openStore(dbPath = "data/florist.db") {
     return { ...row, details: row.details ? JSON.parse(row.details) : {} };
   }
 
+  // The store for one shop. Every function only sees and changes that shop's rows.
+  function forShop(shopId) {
+    if (!statements.getShop.get(shopId)) throw new Error(`No shop with id ${shopId}`);
+
+    return {
+      shopId,
+
+      upsertCustomer(waId, name, at = new Date()) {
+        const iso = at.toISOString();
+        statements.upsertCustomer.run(shopId, waId, name ?? null, iso, iso);
+      },
+
+      customerName(waId) {
+        return statements.getCustomer.get(shopId, waId)?.name ?? null;
+      },
+
+      // Returns false if this message ID was already saved (e.g. Meta resent a webhook).
+      // sender: "customer", "assistant", "team", "florist" or "system". mediaId: a photo's WhatsApp media ID.
+      saveMessage({ id, waId, direction, type, body, at = new Date(), sender = null, mediaId = null }) {
+        const who = sender ?? (direction === "in" ? "customer" : "assistant");
+        const result = statements.saveMessage.run(
+          shopId, id, waId, direction, type, body ?? null, at.toISOString(), who, mediaId
+        );
+        return Number(result.changes) > 0;
+      },
+
+      // --- Inbox ---
+
+      // One row per customer who has messaged within `since`: those waiting for a reply first.
+      conversationList({ since, excludeWaId = "", limit = 100 }) {
+        return statements.conversationList.all(shopId, excludeWaId, since.toISOString(), limit);
+      },
+
+      // A customer's most recent messages, oldest first.
+      conversationMessages(waId, limit = 200) {
+        return statements.conversationMessages.all(shopId, waId, limit).reverse();
+      },
+
+      latestEnquiryFor(waId) {
+        return toEnquiry(statements.latestEnquiry.get(shopId, waId));
+      },
+
+      // When this person last messaged the shop (for the 24-hour window), or null.
+      lastInboundAt(waId) {
+        const at = statements.lastInboundAt.get(shopId, waId)?.at;
+        return at ? new Date(at) : null;
+      },
+
+      getState(waId) {
+        return { ...emptyState, ...(statements.getState.get(shopId, waId) ?? {}) };
+      },
+
+      // What we're waiting for from this customer, e.g. "postcode", or null.
+      setAwaiting(waId, awaiting) {
+        statements.setAwaiting.run(shopId, waId, awaiting ?? null);
+      },
+
+      markGreeted(waId, at = new Date()) {
+        statements.setGreeted.run(shopId, waId, at.toISOString());
+      },
+
+      // Hand the conversation to the team: automatic replies pause until `until`.
+      setHandover(waId, reason, until) {
+        statements.setHandoverReason.run(shopId, waId, reason);
+        statements.setHandoverUntil.run(shopId, waId, until.toISOString());
+      },
+
+      clearHandover(waId) {
+        statements.setHandoverUntil.run(shopId, waId, null);
+        statements.setHandoverReason.run(shopId, waId, null);
+      },
+
+      // Test mode: forget everything about this customer's conversation state.
+      resetConversation(waId) {
+        statements.resetConversation.run(shopId, waId);
+      },
+
+      recentMessages(limit = 20) {
+        return statements.recentMessages.all(shopId, limit);
+      },
+
+      // Delete messages older than `days`. Returns how many were removed.
+      deleteMessagesOlderThan(days, now = new Date()) {
+        const cutoff = new Date(now.getTime() - days * DAY).toISOString();
+        return Number(statements.deleteOldMessages.run(shopId, cutoff).changes);
+      },
+
+      // --- Enquiries ---
+
+      // whileOpen: was the shop open when it arrived? (true, false, or null if unknown)
+      createEnquiry({ waId, type, details = {}, at = new Date(), whileOpen = null }) {
+        const open = whileOpen === null || whileOpen === undefined ? null : whileOpen ? 1 : 0;
+        const result = statements.createEnquiry.run(shopId, waId, type, JSON.stringify(details), at.toISOString(), open);
+        return Number(result.lastInsertRowid);
+      },
+
+      getEnquiry(id) {
+        return toEnquiry(statements.getEnquiry.get(shopId, id));
+      },
+
+      // The customer's open enquiry from the last 24 hours, or a new one of `type`.
+      getOrCreateOpenEnquiry(waId, type, at = new Date(), whileOpen = null) {
+        const since = new Date(at.getTime() - DAY).toISOString();
+        const existing = toEnquiry(statements.latestOpenEnquiry.get(shopId, waId, since));
+        if (existing) return { enquiry: existing, created: false };
+        const id = this.createEnquiry({ waId, type, at, whileOpen });
+        return { enquiry: this.getEnquiry(id), created: true };
+      },
+
+      updateEnquiryDetails(id, details) {
+        statements.updateDetails.run(JSON.stringify(details), shopId, id);
+      },
+
+      openEnquiries() {
+        return statements.openEnquiries.all(shopId).map(toEnquiry);
+      },
+
+      // The florist has replied: all of this customer's open enquiries are answered.
+      markAnswered(waId, at = new Date()) {
+        statements.markAnswered.run(at.toISOString(), shopId, waId);
+      },
+
+      markNudged(id, at = new Date()) {
+        statements.markNudged.run(at.toISOString(), shopId, id);
+      },
+
+      markWindowWarned(id, at = new Date()) {
+        statements.markWindowWarned.run(at.toISOString(), shopId, id);
+      },
+
+      // --- Florist relay ---
+
+      saveRelay(alertId, waId, enquiryId, at = new Date()) {
+        statements.saveRelay.run(shopId, alertId, waId, enquiryId ?? null, at.toISOString());
+      },
+
+      findRelay(alertId) {
+        return statements.findRelay.get(shopId, alertId) ?? null;
+      },
+
+      // --- Admin Console summary ---
+
+      enquiriesSince(since) {
+        return statements.enquiriesSince.all(shopId, since.toISOString()).map(toEnquiry);
+      },
+
+      // Messages received from customers since a date (the florist's own messages are excluded).
+      countInboundSince(since, excludeWaId = "") {
+        return Number(statements.countInboundSince.get(shopId, since.toISOString(), excludeWaId).n);
+      },
+
+      customersSince(since, excludeWaId = "") {
+        return Number(statements.customersSince.get(shopId, since.toISOString(), excludeWaId).n);
+      },
+
+      // Removes everything stored about one customer (the inbox's "Delete conversation").
+      deleteCustomer(waId) {
+        for (const table of ["messages", "enquiries", "relay_messages", "conversation_state", "customers"]) {
+          db.prepare(`DELETE FROM ${table} WHERE shop_id = ? AND wa_id = ?`).run(shopId, waId);
+        }
+      },
+
+      // Removes everything stored about customers whose number starts with `prefix`
+      // (used to clear the made-up demo data). Returns how many customers were removed.
+      deleteCustomersWithPrefix(prefix) {
+        if (!/^\d{6,}$/.test(prefix)) throw new Error("Prefix must be at least 6 digits");
+        const like = `${prefix}%`;
+        const count = Number(
+          db.prepare(`SELECT COUNT(*) AS n FROM customers WHERE shop_id = ? AND wa_id LIKE ?`).get(shopId, like).n
+        );
+        for (const table of ["messages", "enquiries", "relay_messages", "conversation_state", "customers"]) {
+          db.prepare(`DELETE FROM ${table} WHERE shop_id = ? AND wa_id LIKE ?`).run(shopId, like);
+        }
+        return count;
+      },
+
+      // --- Small remembered values ---
+
+      getKv(key) {
+        return statements.getKv.get(shopId, key)?.value ?? null;
+      },
+
+      setKv(key, value) {
+        statements.setKv.run(shopId, key, value === null || value === undefined ? null : String(value));
+      },
+
+      close() {
+        db.close();
+      },
+    };
+  }
+
   return {
-    upsertCustomer(waId, name, at = new Date()) {
-      const iso = at.toISOString();
-      statements.upsertCustomer.run(waId, name ?? null, iso, iso);
-    },
+    forShop,
 
-    customerName(waId) {
-      return statements.getCustomer.get(waId)?.name ?? null;
-    },
+    // --- Shops ---
 
-    // Returns false if this message ID was already saved (e.g. Meta resent a webhook).
-    // sender: "customer", "assistant", "team", "florist" or "system". mediaId: a photo's WhatsApp media ID.
-    saveMessage({ id, waId, direction, type, body, at = new Date(), sender = null, mediaId = null }) {
-      const who = sender ?? (direction === "in" ? "customer" : "assistant");
-      const result = statements.saveMessage.run(id, waId, direction, type, body ?? null, at.toISOString(), who, mediaId);
-      return Number(result.changes) > 0;
-    },
-
-    // --- Inbox ---
-
-    // One row per customer who has messaged within `since`: those waiting for a reply first.
-    conversationList({ since, excludeWaId = "", limit = 100 }) {
-      return statements.conversationList.all(excludeWaId, since.toISOString(), limit);
-    },
-
-    // A customer's most recent messages, oldest first.
-    conversationMessages(waId, limit = 200) {
-      return statements.conversationMessages.all(waId, limit).reverse();
-    },
-
-    latestEnquiryFor(waId) {
-      return toEnquiry(statements.latestEnquiry.get(waId));
-    },
-
-    // When this person last messaged the shop (for the 24-hour window), or null.
-    lastInboundAt(waId) {
-      const at = statements.lastInboundAt.get(waId)?.at;
-      return at ? new Date(at) : null;
-    },
-
-    getState(waId) {
-      return { ...emptyState, ...(statements.getState.get(waId) ?? {}) };
-    },
-
-    // What we're waiting for from this customer, e.g. "postcode", or null.
-    setAwaiting(waId, awaiting) {
-      statements.setAwaiting.run(waId, awaiting ?? null);
-    },
-
-    markGreeted(waId, at = new Date()) {
-      statements.setGreeted.run(waId, at.toISOString());
-    },
-
-    // Hand the conversation to the team: automatic replies pause until `until`.
-    setHandover(waId, reason, until) {
-      statements.setHandoverReason.run(waId, reason);
-      statements.setHandoverUntil.run(waId, until.toISOString());
-    },
-
-    clearHandover(waId) {
-      statements.setHandoverUntil.run(waId, null);
-      statements.setHandoverReason.run(waId, null);
-    },
-
-    // Test mode: forget everything about this customer's conversation state.
-    resetConversation(waId) {
-      statements.resetConversation.run(waId);
-    },
-
-    recentMessages(limit = 20) {
-      return statements.recentMessages.all(limit);
-    },
-
-    // Delete messages older than `days`. Returns how many were removed.
-    deleteMessagesOlderThan(days, now = new Date()) {
-      const cutoff = new Date(now.getTime() - days * DAY).toISOString();
-      return Number(statements.deleteOldMessages.run(cutoff).changes);
-    },
-
-    // --- Enquiries ---
-
-    // whileOpen: was the shop open when it arrived? (true, false, or null if unknown)
-    createEnquiry({ waId, type, details = {}, at = new Date(), whileOpen = null }) {
-      const open = whileOpen === null || whileOpen === undefined ? null : whileOpen ? 1 : 0;
-      const result = statements.createEnquiry.run(waId, type, JSON.stringify(details), at.toISOString(), open);
+    // status: invited, signed_up, details_done, connecting, connected, live or disconnected.
+    createShop({ name, status = "invited", approvedAt = null, timezone = "Europe/London", at = new Date() }) {
+      const result = statements.createShop.run(name, status, approvedAt?.toISOString() ?? null, timezone, at.toISOString());
       return Number(result.lastInsertRowid);
     },
 
-    getEnquiry(id) {
-      return toEnquiry(statements.getEnquiry.get(id));
+    getShop(id) {
+      return statements.getShop.get(id) ?? null;
     },
 
-    // The customer's open enquiry from the last 24 hours, or a new one of `type`.
-    getOrCreateOpenEnquiry(waId, type, at = new Date(), whileOpen = null) {
-      const since = new Date(at.getTime() - DAY).toISOString();
-      const existing = toEnquiry(statements.latestOpenEnquiry.get(waId, since));
-      if (existing) return { enquiry: existing, created: false };
-      const id = this.createEnquiry({ waId, type, at, whileOpen });
-      return { enquiry: this.getEnquiry(id), created: true };
+    listShops() {
+      return statements.listShops.all();
     },
 
-    updateEnquiryDetails(id, details) {
-      statements.updateDetails.run(JSON.stringify(details), id);
+    // The first shop, created if there are none yet. Until webhooks are routed by shop,
+    // the server, demo data and message viewer all run as this one shop.
+    firstShopId(name = "Demo shop", at = new Date()) {
+      const [first] = this.listShops();
+      return first ? first.id : this.createShop({ name, status: "live", approvedAt: at, at });
     },
 
-    openEnquiries() {
-      return statements.openEnquiries.all().map(toEnquiry);
+    // --- WhatsApp connections ---
+
+    // tokenEncrypted and keyId come from encryptToken (tokens.js); the store never sees the token itself.
+    // Throws if the shop already has an active connection, or the number is active for another shop.
+    saveConnection({ shopId, wabaId, phoneNumberId, displayNumber = null, verifiedName = null, tokenEncrypted, keyId, at = new Date(), deadlineAt = null }) {
+      const result = statements.saveConnection.run(
+        shopId, wabaId, phoneNumberId, displayNumber, verifiedName, tokenEncrypted, keyId,
+        at.toISOString(), deadlineAt?.toISOString() ?? null
+      );
+      return Number(result.lastInsertRowid);
     },
 
-    // The florist has replied: all of this customer's open enquiries are answered.
-    markAnswered(waId, at = new Date()) {
-      statements.markAnswered.run(at.toISOString(), waId);
+    activeConnection(shopId) {
+      return statements.activeConnection.get(shopId) ?? null;
     },
 
-    markNudged(id, at = new Date()) {
-      statements.markNudged.run(at.toISOString(), id);
+    // Which shop an incoming webhook is for, from the phone number ID Meta sends.
+    connectionForNumber(phoneNumberId) {
+      return statements.connectionForNumber.get(phoneNumberId) ?? null;
     },
 
-    markWindowWarned(id, at = new Date()) {
-      statements.markWindowWarned.run(at.toISOString(), id);
-    },
-
-    // --- Florist relay ---
-
-    saveRelay(alertId, waId, enquiryId, at = new Date()) {
-      statements.saveRelay.run(alertId, waId, enquiryId ?? null, at.toISOString());
-    },
-
-    findRelay(alertId) {
-      return statements.findRelay.get(alertId) ?? null;
-    },
-
-    // --- Admin Console summary ---
-
-    enquiriesSince(since) {
-      return statements.enquiriesSince.all(since.toISOString()).map(toEnquiry);
-    },
-
-    // Messages received from customers since a date (the florist's own messages are excluded).
-    countInboundSince(since, excludeWaId = "") {
-      return Number(statements.countInboundSince.get(since.toISOString(), excludeWaId).n);
-    },
-
-    customersSince(since, excludeWaId = "") {
-      return Number(statements.customersSince.get(since.toISOString(), excludeWaId).n);
-    },
-
-    // Removes everything stored about one customer (the inbox's "Delete conversation").
-    deleteCustomer(waId) {
-      for (const table of ["messages", "enquiries", "relay_messages", "conversation_state", "customers"]) {
-        db.prepare(`DELETE FROM ${table} WHERE wa_id = ?`).run(waId);
-      }
-    },
-
-    // Removes everything stored about customers whose number starts with `prefix`
-    // (used to clear the made-up demo data). Returns how many customers were removed.
-    deleteCustomersWithPrefix(prefix) {
-      if (!/^\d{6,}$/.test(prefix)) throw new Error("Prefix must be at least 6 digits");
-      const like = `${prefix}%`;
-      const count = Number(db.prepare(`SELECT COUNT(*) AS n FROM customers WHERE wa_id LIKE ?`).get(like).n);
-      for (const table of ["messages", "enquiries", "relay_messages", "conversation_state", "customers"]) {
-        db.prepare(`DELETE FROM ${table} WHERE wa_id LIKE ?`).run(like);
-      }
-      return count;
-    },
-
-    // --- Small remembered values ---
-
-    getKv(key) {
-      return statements.getKv.get(key)?.value ?? null;
-    },
-
-    setKv(key, value) {
-      statements.setKv.run(key, value === null || value === undefined ? null : String(value));
+    // Marks the shop's connection disconnected and deletes its token.
+    disconnect(shopId, at = new Date()) {
+      return Number(statements.disconnect.run(at.toISOString(), shopId).changes) > 0;
     },
 
     close() {
