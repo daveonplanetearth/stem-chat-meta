@@ -1,0 +1,20 @@
+{
+  "name": "florist-whatsapp-demo",
+  "version": "0.6.0",
+  "private": true,
+  "description": "WhatsApp Cloud API demo for florists: webhook, opening hours, delivery postcode check, SQLite storage",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file=.env server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch --env-file=.env server.js",
+    "messages": "node --disable-warning=ExperimentalWarning show-messages.js",
+    "setup": "node --env-file=.env setup-meta.js",
+    "seed-demo": "node --disable-warning=ExperimentalWarning --env-file=.env seed-demo.js",
+    "start:host": "node --disable-warning=ExperimentalWarning server.js",
+    "test": "node test-delivery.js && node test-hours.js && node test-flows.js && node --disable-warning=ExperimentalWarning test-store.js && node --disable-warning=ExperimentalWarning test-conversation.js && node --disable-warning=ExperimentalWarning test-florist.js && node --disable-warning=ExperimentalWarning test-admin.js && node --disable-warning=ExperimentalWarning test-inbox.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Secrets: Meta app secret, access token, verify token etc. (.env.example stays tracked)
+.env
+.env.*
+!.env.example
+
+# Local data: SQLite database and runtime copy of settings (see DB_PATH / SETTINGS_PATH)
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Fly.io local state
+.fly/
+
+# Build / packaging output
+dist/
+coverage/
+*.zip
+*.tgz
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,133 @@
+{
+  "version": "6.3",
+  "screens": [
+    {
+      "id": "WEDDING_ENQUIRY",
+      "title": "Wedding & event flowers",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Tell us a little about your day and we'll be in touch with ideas and prices."
+          },
+          {
+            "type": "Dropdown",
+            "name": "event_type",
+            "label": "Type of event",
+            "required": true,
+            "data-source": [
+              {
+                "id": "wedding",
+                "title": "Wedding"
+              },
+              {
+                "id": "party",
+                "title": "Engagement or party"
+              },
+              {
+                "id": "corporate",
+                "title": "Corporate event"
+              },
+              {
+                "id": "other",
+                "title": "Something else"
+              }
+            ]
+          },
+          {
+            "type": "DatePicker",
+            "name": "event_date",
+            "label": "Date of the event",
+            "required": true
+          },
+          {
+            "type": "TextInput",
+            "name": "venue",
+            "label": "Venue",
+            "input-type": "text",
+            "required": true,
+            "helper-text": "For example: Leonardslee, Horsham"
+          },
+          {
+            "type": "Dropdown",
+            "name": "guests",
+            "label": "Number of guests",
+            "required": false,
+            "data-source": [
+              {
+                "id": "under_50",
+                "title": "Under 50"
+              },
+              {
+                "id": "50_100",
+                "title": "50 to 100"
+              },
+              {
+                "id": "100_150",
+                "title": "100 to 150"
+              },
+              {
+                "id": "over_150",
+                "title": "Over 150"
+              }
+            ]
+          },
+          {
+            "type": "Dropdown",
+            "name": "budget",
+            "label": "Budget for flowers",
+            "required": true,
+            "data-source": [
+              {
+                "id": "under_500",
+                "title": "Under £500"
+              },
+              {
+                "id": "500_1000",
+                "title": "£500 to £1,000"
+              },
+              {
+                "id": "1000_2000",
+                "title": "£1,000 to £2,000"
+              },
+              {
+                "id": "over_2000",
+                "title": "Over £2,000"
+              },
+              {
+                "id": "unsure",
+                "title": "Not sure yet"
+              }
+            ]
+          },
+          {
+            "type": "TextArea",
+            "name": "ideas",
+            "label": "Colours or ideas",
+            "required": false,
+            "helper-text": "Colours, favourite flowers, or the style you like"
+          },
+          {
+            "type": "Footer",
+            "label": "Send enquiry",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "enquiry_type": "wedding",
+                "event_type": "${form.event_type}",
+                "event_date": "${form.event_date}",
+                "venue": "${form.venue}",
+                "guests": "${form.guests}",
+                "budget": "${form.budget}",
+                "ideas": "${form.ideas}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

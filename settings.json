@@ -1,0 +1,113 @@
+{
+  "shopName": "My Florist",
+  "town": "Horsham",
+  "collectionAddress": "Horsham RH12 1NU (demo shop)",
+  "usualReplyTime": "the same day",
+  "openingHours": {
+    "Monday": null,
+    "Tuesday": {
+      "open": "11:30",
+      "close": "17:30"
+    },
+    "Wednesday": null,
+    "Thursday": {
+      "open": "08:30",
+      "close": "17:30"
+    },
+    "Friday": {
+      "open": "08:30",
+      "close": "17:30"
+    },
+    "Saturday": {
+      "open": "08:30",
+      "close": "17:30"
+    },
+    "Sunday": null
+  },
+  "closedDays": [
+    "Monday",
+    "Wednesday",
+    "Sunday"
+  ],
+  "quickReplies": [
+    "Yes, we can deliver that tomorrow.",
+    "Thank you! We'll have that ready for you.",
+    "Could you send the delivery address and a contact number, please?",
+    "Our hand-tied bouquets start from £35.",
+    "We'd love to help. Could we give you a quick call to talk it through?",
+    "Yes can you send me your address please"
+  ],
+  "deliveryZones": [
+    {
+      "name": "Horsham",
+      "outcodes": [
+        "RH12",
+        "RH13"
+      ],
+      "charge": 5,
+      "sameDayCutoff": "13:00"
+    },
+    {
+      "name": "Nearby villages and Crawley",
+      "outcodes": [
+        "RH10",
+        "RH11",
+        "RH14",
+        "RH20"
+      ],
+      "charge": 8,
+      "sameDayCutoff": "12:00"
+    },
+    {
+      "name": "Wider area",
+      "outcodes": [
+        "RH6",
+        "RH15",
+        "RH16",
+        "RH17",
+        "BN5",
+        "BN44"
+      ],
+      "charge": 12,
+      "sameDayCutoff": null
+    }
+  ],
+  "products": [
+    {
+      "id": "pastel-hand-tied",
+      "name": "Pastel Hand-Tied",
+      "price": 45,
+      "description": "Soft pinks and creams, hand-tied and gift wrapped."
+    },
+    {
+      "id": "classic-red-roses",
+      "name": "Classic Red Roses",
+      "price": 60,
+      "description": "A dozen long-stemmed red roses with seasonal foliage."
+    },
+    {
+      "id": "seasonal-jar",
+      "name": "Seasonal Jam Jar",
+      "price": 25,
+      "description": "A cheerful jar of whatever's freshest this week."
+    },
+    {
+      "id": "florists-choice",
+      "name": "Florist's Choice",
+      "price": 40,
+      "description": "Our florist picks the best flowers of the day."
+    },
+    {
+      "id": "sympathy-white",
+      "name": "White Sympathy Arrangement",
+      "price": 55,
+      "description": "Calm whites and greens, suitable for home or a service."
+    },
+    {
+      "id": "luxury-bouquet",
+      "name": "Luxury Bouquet",
+      "price": 85,
+      "description": "A generous, statement bouquet with premium stems."
+    }
+  ]
+}

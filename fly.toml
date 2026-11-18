@@ -1,0 +1,33 @@
+# Fly.io settings. Change `app` to your own unique name before running `fly launch` or `fly deploy`.
+app = "petal-and-stem-demo"
+primary_region = "lhr"
+
+[build]
+
+[env]
+  PORT = "3000"
+  DB_PATH = "/app/data/florist.db"
+  SETTINGS_PATH = "/app/data/settings.json"
+
+[[mounts]]
+  source = "florist_data"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Keep one machine running: webhooks and the scheduled checks need it awake.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

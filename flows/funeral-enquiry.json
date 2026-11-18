@@ -1,0 +1,131 @@
+{
+  "version": "6.3",
+  "screens": [
+    {
+      "id": "FUNERAL_ENQUIRY",
+      "title": "Funeral flowers",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "We're so sorry for your loss. Share what you can, and we'll take care of the rest."
+          },
+          {
+            "type": "DatePicker",
+            "name": "funeral_date",
+            "label": "Date of the funeral",
+            "required": true
+          },
+          {
+            "type": "TextInput",
+            "name": "funeral_director",
+            "label": "Funeral director",
+            "input-type": "text",
+            "required": true,
+            "helper-text": "So we know where to deliver"
+          },
+          {
+            "type": "Dropdown",
+            "name": "tribute",
+            "label": "Type of tribute",
+            "required": true,
+            "data-source": [
+              {
+                "id": "wreath",
+                "title": "Wreath"
+              },
+              {
+                "id": "spray",
+                "title": "Spray"
+              },
+              {
+                "id": "posy",
+                "title": "Posy"
+              },
+              {
+                "id": "heart",
+                "title": "Heart"
+              },
+              {
+                "id": "letters",
+                "title": "Letters or name"
+              },
+              {
+                "id": "coffin_spray",
+                "title": "Coffin spray"
+              },
+              {
+                "id": "home",
+                "title": "Sympathy flowers for home"
+              },
+              {
+                "id": "unsure",
+                "title": "Not sure, please advise"
+              }
+            ]
+          },
+          {
+            "type": "Dropdown",
+            "name": "budget",
+            "label": "Budget",
+            "required": true,
+            "data-source": [
+              {
+                "id": "under_50",
+                "title": "Under £50"
+              },
+              {
+                "id": "50_100",
+                "title": "£50 to £100"
+              },
+              {
+                "id": "100_200",
+                "title": "£100 to £200"
+              },
+              {
+                "id": "over_200",
+                "title": "Over £200"
+              },
+              {
+                "id": "unsure",
+                "title": "Not sure yet"
+              }
+            ]
+          },
+          {
+            "type": "TextInput",
+            "name": "in_memory_of",
+            "label": "In memory of",
+            "input-type": "text",
+            "required": false
+          },
+          {
+            "type": "TextArea",
+            "name": "card_message",
+            "label": "Message for card",
+            "required": false
+          },
+          {
+            "type": "Footer",
+            "label": "Send details",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "enquiry_type": "funeral",
+                "funeral_date": "${form.funeral_date}",
+                "funeral_director": "${form.funeral_director}",
+                "tribute": "${form.tribute}",
+                "budget": "${form.budget}",
+                "in_memory_of": "${form.in_memory_of}",
+                "card_message": "${form.card_message}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
