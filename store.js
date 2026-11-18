@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { migrate } from "./migrations.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -14,80 +15,8 @@ export function openStore(dbPath = "data/florist.db") {
   }
   const db = new DatabaseSync(dbPath);
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS customers (
-      wa_id       TEXT PRIMARY KEY,
-      name        TEXT,
-      first_seen  TEXT NOT NULL,
-      last_seen   TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS messages (
-      id          TEXT PRIMARY KEY,
-      wa_id       TEXT NOT NULL,
-      direction   TEXT NOT NULL CHECK (direction IN ('in', 'out')),
-      type        TEXT NOT NULL,
-      body        TEXT,
-      created_at  TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS messages_by_customer ON messages (wa_id, created_at);
-
-    CREATE TABLE IF NOT EXISTS conversation_state (
-      wa_id                 TEXT PRIMARY KEY,
-      awaiting              TEXT,
-      last_greeting_at      TEXT
-    );
-
-    -- One row per enquiry the florist should see: wedding, funeral, "talk to the florist" or a general message.
-    CREATE TABLE IF NOT EXISTS enquiries (
-      id                INTEGER PRIMARY KEY AUTOINCREMENT,
-      wa_id             TEXT NOT NULL,
-      type              TEXT NOT NULL,
-      details           TEXT,
-      status            TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered')),
-      created_at        TEXT NOT NULL,
-      answered_at       TEXT,
-      last_nudged_at    TEXT,
-      window_warned_at  TEXT
-    );
-    CREATE INDEX IF NOT EXISTS enquiries_by_status ON enquiries (status, created_at);
-
-    -- Links each alert sent to the florist to the customer it's about,
-    -- so when the florist replies to an alert we know who to send it to.
-    CREATE TABLE IF NOT EXISTS relay_messages (
-      alert_id    TEXT PRIMARY KEY,
-      wa_id       TEXT NOT NULL,
-      enquiry_id  INTEGER,
-      created_at  TEXT NOT NULL
-    );
-
-    -- Small settings the service remembers, e.g. when the last morning digest was sent.
-    CREATE TABLE IF NOT EXISTS kv (
-      key    TEXT PRIMARY KEY,
-      value  TEXT
-    );
-  `);
-
-  // Upgrade databases created by earlier versions.
-  const stateColumns = db.prepare(`PRAGMA table_info(conversation_state)`).all().map((c) => c.name);
-  for (const column of ["handover_until", "handover_reason"]) {
-    if (!stateColumns.includes(column)) {
-      db.exec(`ALTER TABLE conversation_state ADD COLUMN ${column} TEXT`);
-    }
-  }
-  // Whether the shop was open when each enquiry arrived (1 or 0), recorded at the time,
-  // so changing opening hours later doesn't rewrite the summary.
-  const enquiryColumns = db.prepare(`PRAGMA table_info(enquiries)`).all().map((c) => c.name);
-  if (!enquiryColumns.includes("arrived_while_open")) {
-    db.exec(`ALTER TABLE enquiries ADD COLUMN arrived_while_open INTEGER`);
-  }
-  // Who sent each message (customer, assistant, team, florist, system) and any photo's media ID, for the inbox.
-  const messageColumns = db.prepare(`PRAGMA table_info(messages)`).all().map((c) => c.name);
-  for (const column of ["sender", "media_id"]) {
-    if (!messageColumns.includes(column)) {
-      db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT`);
-    }
-  }
+  // Create or upgrade the tables (see migrations.js).
+  migrate(db, { dbPath });
 
   // Update one field of a customer's conversation state, creating the row if needed.
   const setField = (column) =>
