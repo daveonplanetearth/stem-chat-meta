@@ -4,20 +4,18 @@
 // - GET  /shop     the Fleurs front page with a "Chat with us" WhatsApp button
 // - GET  /admin    the mock Admin Console (password: ADMIN_PASSWORD), including the inbox at /admin/inbox
 // - GET  /health   for hosting platforms to check the service is up
-// The decisions are made in conversation.js (customers), florist.js (the florist) and scheduler.js (timed alerts).
+// The webhook is handled in webhook.js. The decisions are made in conversation.js (customers),
+// florist.js (the florist) and scheduler.js (timed alerts).
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { handleAdmin } from "./admin.js";
-import { handleIncoming } from "./conversation.js";
-import { handleFloristMessage } from "./florist.js";
 import { isOpenNow } from "./hours.js";
-import { recordAppEcho } from "./inbox.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { shopPage } from "./shop-page.js";
 import { openStore } from "./store.js";
+import { handleWebhook } from "./webhook.js";
 
 const {
   PORT = "3000",
@@ -136,46 +134,21 @@ const server = http.createServer(async (req, res) => {
     return send(res, 500, "Something went wrong");
   }
 
-  if (url.pathname !== "/webhook") {
-    return send(res, 404, "Not found");
-  }
+  if (await handleWebhook({ req, res, url, readBody, ctx: webhookContext })) return;
 
-  // 1. Verification: Meta calls this once when you save the webhook URL.
-  if (req.method === "GET") {
-    const mode = url.searchParams.get("hub.mode");
-    const token = url.searchParams.get("hub.verify_token");
-    const challenge = url.searchParams.get("hub.challenge") ?? "";
-
-    if (mode === "subscribe" && token === VERIFY_TOKEN) {
-      console.log("Webhook verified");
-      return send(res, 200, challenge);
-    }
-    console.warn("Webhook verification failed");
-    return send(res, 403, "Forbidden");
-  }
-
-  // 2. Incoming events: messages and delivery statuses.
-  if (req.method === "POST") {
-    const rawBody = await readBody(req);
-
-    if (!isFromMeta(req.headers["x-hub-signature-256"], rawBody)) {
-      console.warn("Rejected a webhook with a bad signature");
-      return send(res, 401, "Bad signature");
-    }
-
-    // Reply to Meta straight away; do the work afterwards.
-    send(res, 200, "OK");
-
-    try {
-      await handleEvent(JSON.parse(rawBody.toString("utf8")));
-    } catch (err) {
-      console.error("Error handling webhook:", err);
-    }
-    return;
-  }
-
-  return send(res, 405, "Method not allowed");
+  return send(res, 404, "Not found");
 });
+
+const webhookContext = {
+  verifyToken: VERIFY_TOKEN,
+  appSecret: APP_SECRET,
+  store,
+  floristId,
+  options,
+  getSettings: () => settings,
+  isEnabled,
+  sendOutgoing,
+};
 
 const adminContext = {
   store,
@@ -209,52 +182,6 @@ function readBody(req) {
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
-}
-
-// Check the X-Hub-Signature-256 header against our app secret.
-function isFromMeta(header = "", rawBody) {
-  const expected = "sha256=" + crypto.createHmac("sha256", APP_SECRET).update(rawBody).digest("hex");
-  const a = Buffer.from(String(header));
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-async function handleEvent(body) {
-  for (const entry of body.entry ?? []) {
-    for (const change of entry.changes ?? []) {
-      const value = change.value ?? {};
-
-      for (const message of value.messages ?? []) {
-        const contact = value.contacts?.[0];
-        const fromFlorist = floristId && message.from === floristId;
-        const who = fromFlorist ? "the florist" : (contact?.profile?.name ?? message.from);
-        console.log(`Message from ${who} (${message.from}), type ${message.type}`);
-
-        // The florist's replies always go through; automatic replies follow the Admin Console switch.
-        const outgoing = fromFlorist
-          ? handleFloristMessage({ message, store, settings, options })
-          : await handleIncoming({ message, contact, settings, store, options: { ...options, enabled: isEnabled() } });
-
-        if (outgoing.length === 0) console.log("No reply needed");
-        for (const reply of outgoing) {
-          await sendOutgoing(reply, message.from);
-        }
-      }
-
-      // Replies the team typed in the WhatsApp Business app (coexistence), so the inbox shows them.
-      for (const echo of value.message_echoes ?? []) {
-        if (recordAppEcho(store, echo)) console.log(`Team replied to ${echo.to} from the WhatsApp Business app`);
-      }
-
-      for (const status of value.statuses ?? []) {
-        if (status.status === "failed") {
-          console.warn(`Message ${status.id} failed:`, JSON.stringify(status.errors ?? []));
-        } else {
-          console.log(`Status: message ${status.id} is ${status.status}`);
-        }
-      }
-    }
-  }
 }
 
 // Template parameters can't contain new lines or long runs of spaces.
