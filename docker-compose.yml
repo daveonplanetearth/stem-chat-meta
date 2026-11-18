@@ -1,0 +1,22 @@
+# Runs Stem Chat locally in Docker, the same way it runs on a host.
+#   docker compose up --build        start it (http://localhost:3000)
+#   docker compose exec app node --disable-warning=ExperimentalWarning add-test-shop.js
+#                                    add a second, made-up shop (then restart: docker compose restart)
+# Settings come from .env. The database lives in the "stemchat_data" Docker volume, separate from
+# data/florist.db, so running in Docker never changes your local database.
+# For Meta's webhooks, point your fixed ngrok domain at port 3000 as usual (ngrok http --url=... 3000).
+
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    volumes:
+      - stemchat_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  stemchat_data:

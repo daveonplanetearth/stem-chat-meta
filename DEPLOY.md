@@ -6,7 +6,7 @@ ngrok is fine for building, but for demos you want an address that's always on. 
 
 1. **The code:** the `Dockerfile` in this folder builds and runs it. No `.env` file is used on the host.
 2. **A persistent volume mounted at `/app/data`:** the database (`florist.db`) and the shop settings you edit in the Admin Console live there. Without a volume, everything resets each time the app restarts.
-3. **Environment variables:** everything from your `.env` except `PORT`, `DB_PATH` and `SETTINGS_PATH` (the Dockerfile sets those). Use a **long, new `ADMIN_PASSWORD`**, not one you use anywhere else.
+3. **Environment variables:** everything from your `.env` except `PORT`, `DB_PATH` and `SETTINGS_PATH` (the Dockerfile sets those). Use a **long, new `ADMIN_PASSWORD`**, not one you use anywhere else. Include **`TOKEN_KEYS`**: the shops' WhatsApp tokens are stored encrypted with it, and the server won't start without it once a shop has a token. On first start the WhatsApp values are moved into the database; the log then lists the ones you can remove from the host.
 4. **Always on:** the webhook and the scheduled checks (digest, nudges) need the app running. Avoid free tiers that sleep when idle.
 
 Once it's running:
@@ -35,7 +35,7 @@ fly launch --no-deploy --copy-config        # creates the app using fly.toml
 fly volumes create florist_data --region lhr --size 1
 
 # 2. Set the secrets (one line per setting, or several at once)
-fly secrets set VERIFY_TOKEN=... APP_SECRET=... PHONE_NUMBER_ID=... ACCESS_TOKEN=... \
+fly secrets set VERIFY_TOKEN=... APP_SECRET=... TOKEN_KEYS=k1:... PHONE_NUMBER_ID=... ACCESS_TOKEN=... \
   WABA_ID=... FLORIST_PHONE=... SHOP_WHATSAPP_NUMBER=... ADMIN_PASSWORD=... TEST_MODE=true
 
 # 3. Deploy

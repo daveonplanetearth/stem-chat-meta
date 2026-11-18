@@ -4,6 +4,7 @@
 //   npm run seed-demo              Add the demo data (once)
 //   npm run seed-demo -- --clear   Remove it again
 //   npm run seed-demo -- --reseed  Remove and add fresh data
+//   Add --shop=2 to any of these for a shop other than the first.
 //
 // All demo customers are fictional, with numbers in Ofcom's range reserved for
 // TV and film (07700 900000–900999), so they can never be real people.
@@ -212,7 +213,8 @@ export function seedStore(store, data) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const database = openDatabase(process.env.DB_PATH || "data/florist.db");
-  const store = database.forShop(database.firstShopId());
+  const shopArg = args.find((a) => a.startsWith("--shop="));
+  const store = database.forShop(shopArg ? Number(shopArg.slice("--shop=".length)) : database.firstShopId());
   const settingsPath = path.resolve(process.env.SETTINGS_PATH || "settings.json");
   const settings =
     store.getSettings() ?? JSON.parse(fs.readFileSync(fs.existsSync(settingsPath) ? settingsPath : "settings.json", "utf8"));

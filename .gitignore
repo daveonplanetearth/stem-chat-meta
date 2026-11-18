@@ -15,6 +15,9 @@ data/
 *.sqlite
 *.sqlite3
 
+# Exported shop settings (npm run shop-settings), which can include phone numbers
+shop-settings.json
+
 # Logs
 logs/
 *.log

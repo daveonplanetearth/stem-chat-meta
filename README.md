@@ -30,15 +30,41 @@ Copy `.env.example` to `.env` and fill it in. New this week:
 
 `FLORIST_PHONE` is now optional. Leave it blank to use only the inbox; set it to also send alerts to a phone.
 
+**`TOKEN_KEYS` is required** once a shop has a WhatsApp token: shops' tokens are stored encrypted with it. Make one and add it to `.env`, and keep a copy somewhere safe (without it the stored tokens can't be read):
+
+```bash
+echo "TOKEN_KEYS=k1:$(node -e "import('./tokens.js').then(t => console.log(t.newTokenKey()))")" >> .env
+```
+
+**Shops live in the database.** On first start, `settings.json` and the WhatsApp values in `.env` (number, token, florist phone, Flow IDs, templates) are moved into the database as the first shop, with the token encrypted. After that they aren't read, and the server lists the `.env` values you can remove.
+
 ## 2. Run
 
 ```bash
-npm test             # 99 offline tests, no internet needed
+npm test             # 150 offline tests, no internet needed
 npm run seed-demo    # optional: 4 weeks of made-up conversations and enquiries
 npm run dev          # start the server
 ```
 
-Then open `http://localhost:3000/admin/inbox` and log in with `ADMIN_PASSWORD`. Upgrading from Week 4? Your database upgrades automatically. To refresh the demo data with this week's more realistic messages, run `npm run seed-demo -- --reseed`.
+Then open `http://localhost:3000/admin/inbox` and log in with `ADMIN_PASSWORD`. Upgrading from an earlier week? Your database upgrades automatically, and a copy of it is saved in `data/` first (`florist.db.v….bak`). To refresh the demo data with this week's more realistic messages, run `npm run seed-demo -- --reseed`.
+
+## Several shops
+
+One server can serve many florists. Each incoming message is routed to its shop by the WhatsApp number it was sent to (Meta's phone number ID), each shop replies from its own number with its own token, and shops never see each other's customers, messages or settings. The Admin Console and inbox still show the first shop, until shops sign in for themselves.
+
+To try it locally without a second real number:
+
+```bash
+npm run add-test-shop                                   # adds "Test Shop" on the made-up number ID test-shop-2
+npm run dev                                             # restart the server so it picks the shop up
+npm run test-message -- test-shop-2 "Hello"             # pretend to be Meta: a signed customer message to that shop
+npm run test-message -- <your demo number ID> "Hello"   # and the same to the first shop
+npm run seed-demo -- --shop=2                           # optional: demo data for the second shop
+```
+
+The server log shows which shop handled each message. Replies from the test shop fail to send (its token is made up), which is expected.
+
+**In Docker:** `docker compose up --build` runs the same thing on `http://localhost:3000`, with settings from `.env` and the database in its own Docker volume (your local `data/florist.db` isn't touched). Add the test shop with `docker compose exec app node --disable-warning=ExperimentalWarning add-test-shop.js`, then `docker compose restart`.
 
 ## 3. The inbox
 
@@ -79,13 +105,22 @@ See `DEPLOY.md`. Set `PUBLIC_URL` to your host's address so phone alerts link to
 
 ## Changing the shop's settings
 
-Most settings are in the Admin Console: name, address, reply time, opening hours and quick replies. Delivery zones and products are in `settings.json` (or the file at `SETTINGS_PATH`); restart the server after editing it by hand.
+Most settings are in the Admin Console: name, address, reply time, opening hours and quick replies. For the rest (delivery zones, products, the florist alert phone), copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
+
+```bash
+npm run shop-settings -- export          # writes shop-settings.json (add --shop=2 for another shop)
+npm run shop-settings -- import          # replaces the shop's settings with shop-settings.json
+```
+
+`settings.json` is only read once, to create the first shop.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `server.js` | Webhook, shop page, Admin Console and inbox routes; sends all message types; uploads and fetches photos; runs the scheduled checks |
+| `server.js` | Starts everything: loads the shops, serves the shop page, Admin Console, inbox and webhook routes, runs the scheduled checks for every shop |
+| `webhook.js` | Meta's verification check, the signature check, and routing each event to its shop by phone number ID |
+| `shop-context.js`, `whatsapp.js` | One shop's store, settings, number, token and sender; sending all message types, uploading and fetching photos |
 | `inbox.js` | The inbox's data and actions: list, conversation, reply, photo, follow-up, hand back, done, photos, app echoes |
 | `inbox-client.js` | The inbox page's script (live updates, reply box, photos), served at `/admin/inbox.js` |
 | `admin.js`, `layout.js`, `stats.js` | Admin Console login, dashboard, settings; shared page layout; the 30-day summary |
@@ -93,11 +128,13 @@ Most settings are in the Admin Console: name, address, reply time, opening hours
 | `florist.js`, `scheduler.js` | Optional phone alerts and relay; digest, nudges and window warnings |
 | `flows.js`, `templates.js`, `setup-meta.js` | Wedding and funeral forms, message templates, and `npm run setup` |
 | `hours.js`, `delivery.js`, `time.js` | Opening hours, delivery by postcode, UK-time helpers |
-| `store.js` | SQLite storage; upgrades databases from earlier weeks automatically |
-| `seed-demo.js` | `npm run seed-demo`: four weeks of made-up conversations (`--clear`, `--reseed`) |
+| `store.js`, `migrations.js` | SQLite storage for shops, connections and each shop's data; numbered database upgrades, with a copy saved first |
+| `tokens.js`, `demo-import.js` | Encrypting shops' tokens (`TOKEN_KEYS`); moving `settings.json` and the `.env` WhatsApp values into the first shop |
+| `seed-demo.js` | `npm run seed-demo`: four weeks of made-up conversations (`--clear`, `--reseed`, `--shop=2`) |
+| `add-test-shop.js`, `send-test-message.js`, `shop-settings.js` | `npm run add-test-shop`, `npm run test-message`, `npm run shop-settings` (see above) |
 | `shop-page.js` | The Fleurs front page at `/shop` (from `fleurs-home.html`) with a "Chat with us" WhatsApp button |
-| `Dockerfile`, `fly.toml`, `DEPLOY.md` | Deployment |
-| `test-*.js` | 99 offline tests (`npm test`) |
+| `Dockerfile`, `docker-compose.yml`, `fly.toml`, `DEPLOY.md` | Running in Docker locally, and deployment |
+| `test-*.js` | 150 offline tests (`npm test`) |
 
 ## Notes
 
