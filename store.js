@@ -12,6 +12,40 @@ import { migrate } from "./migrations.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
+// How the shop settings object (the shape settings.json had) maps to shop_settings columns.
+// The shop name lives on the shop itself; anything not listed here is kept in the `extra` column.
+const SETTINGS_FIELDS = [
+  { key: "openingHours", column: "opening_hours", json: true },
+  { key: "closedDays", column: "closed_days", json: true },
+  { key: "deliveryZones", column: "delivery_zones", json: true },
+  { key: "greeting", column: "greeting" },
+  { key: "neverSay", column: "never_say" },
+  { key: "quietHoursAfterReply", column: "quiet_hours_after_reply", fallback: 12 },
+  { key: "town", column: "town" },
+  { key: "collectionAddress", column: "collection_address" },
+  { key: "usualReplyTime", column: "usual_reply_time" },
+  { key: "floristAlertPhone", column: "florist_alert_phone" },
+];
+
+function settingsToRow(settings) {
+  const extra = { ...settings };
+  delete extra.shopName;
+  const values = SETTINGS_FIELDS.map(({ key, json, fallback = null }) => {
+    const value = settings[key] ?? fallback;
+    delete extra[key];
+    return json && value !== null ? JSON.stringify(value) : value;
+  });
+  return { values, extra: JSON.stringify(extra) };
+}
+
+function rowToSettings(row) {
+  const settings = { shopName: row.shop_name };
+  for (const { key, column, json } of SETTINGS_FIELDS) {
+    if (row[column] !== null) settings[key] = json ? JSON.parse(row[column]) : row[column];
+  }
+  return { ...settings, ...JSON.parse(row.extra ?? "{}") };
+}
+
 export function openDatabase(dbPath = "data/florist.db") {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -127,14 +161,27 @@ export function openDatabase(dbPath = "data/florist.db") {
       ON CONFLICT (shop_id, key) DO UPDATE SET value = excluded.value
     `),
 
+    getSettings: db.prepare(`
+      SELECT s.*, shops.name AS shop_name FROM shop_settings s JOIN shops ON shops.id = s.shop_id WHERE s.shop_id = ?
+    `),
+    saveSettings: db.prepare(`
+      INSERT INTO shop_settings (shop_id, ${SETTINGS_FIELDS.map((f) => f.column).join(", ")}, extra, updated_at)
+      VALUES (?, ${SETTINGS_FIELDS.map(() => "?").join(", ")}, ?, ?)
+      ON CONFLICT (shop_id) DO UPDATE SET
+        ${SETTINGS_FIELDS.map((f) => `${f.column} = excluded.${f.column}`).join(", ")},
+        extra = excluded.extra, updated_at = excluded.updated_at
+    `),
+    renameShop: db.prepare(`UPDATE shops SET name = ? WHERE id = ?`),
+
     // --- Shops and connections ---
     createShop: db.prepare(`INSERT INTO shops (name, status, approved_at, timezone, created_at) VALUES (?, ?, ?, ?, ?)`),
     getShop: db.prepare(`SELECT * FROM shops WHERE id = ?`),
     listShops: db.prepare(`SELECT * FROM shops ORDER BY id`),
     saveConnection: db.prepare(`
       INSERT INTO whatsapp_connections
-        (shop_id, waba_id, phone_number_id, display_number, verified_name, token_encrypted, key_id, connected_at, deadline_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (shop_id, waba_id, phone_number_id, display_number, verified_name, token_encrypted, key_id, connected_at, deadline_at,
+         flow_ids, template_names)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     activeConnection: db.prepare(`SELECT * FROM whatsapp_connections WHERE shop_id = ? AND status = 'active'`),
     connectionForNumber: db.prepare(
@@ -151,6 +198,11 @@ export function openDatabase(dbPath = "data/florist.db") {
   function toEnquiry(row) {
     if (!row) return null;
     return { ...row, details: row.details ? JSON.parse(row.details) : {} };
+  }
+
+  function toConnection(row) {
+    if (!row) return null;
+    return { ...row, flowIds: JSON.parse(row.flow_ids ?? "{}"), templateNames: JSON.parse(row.template_names ?? "{}") };
   }
 
   // The store for one shop. Every function only sees and changes that shop's rows.
@@ -329,6 +381,28 @@ export function openDatabase(dbPath = "data/florist.db") {
         return count;
       },
 
+      // --- Shop settings ---
+
+      // The shop's settings in the shape settings.json had (shopName, openingHours, ...), or null if none yet.
+      getSettings() {
+        const row = statements.getSettings.get(shopId);
+        return row ? rowToSettings(row) : null;
+      },
+
+      // Saves the whole settings object; shopName renames the shop.
+      saveSettings(settings, at = new Date()) {
+        const { values, extra } = settingsToRow(settings);
+        db.exec("BEGIN");
+        try {
+          statements.saveSettings.run(shopId, ...values, extra, at.toISOString());
+          if (settings.shopName) statements.renameShop.run(settings.shopName, shopId);
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
+
       // --- Small remembered values ---
 
       getKv(key) {
@@ -375,21 +449,26 @@ export function openDatabase(dbPath = "data/florist.db") {
 
     // tokenEncrypted and keyId come from encryptToken (tokens.js); the store never sees the token itself.
     // Throws if the shop already has an active connection, or the number is active for another shop.
-    saveConnection({ shopId, wabaId, phoneNumberId, displayNumber = null, verifiedName = null, tokenEncrypted, keyId, at = new Date(), deadlineAt = null }) {
+    // flowIds: { wedding, funeral }; templateNames: { floristAlert, customerFollowUp }.
+    saveConnection({
+      shopId, wabaId, phoneNumberId, displayNumber = null, verifiedName = null, tokenEncrypted, keyId,
+      at = new Date(), deadlineAt = null, flowIds = {}, templateNames = {},
+    }) {
       const result = statements.saveConnection.run(
         shopId, wabaId, phoneNumberId, displayNumber, verifiedName, tokenEncrypted, keyId,
-        at.toISOString(), deadlineAt?.toISOString() ?? null
+        at.toISOString(), deadlineAt?.toISOString() ?? null, JSON.stringify(flowIds), JSON.stringify(templateNames)
       );
       return Number(result.lastInsertRowid);
     },
 
+    // The shop's active connection, with flowIds and templateNames read back as objects, or null.
     activeConnection(shopId) {
-      return statements.activeConnection.get(shopId) ?? null;
+      return toConnection(statements.activeConnection.get(shopId));
     },
 
     // Which shop an incoming webhook is for, from the phone number ID Meta sends.
     connectionForNumber(phoneNumberId) {
-      return statements.connectionForNumber.get(phoneNumberId) ?? null;
+      return toConnection(statements.connectionForNumber.get(phoneNumberId));
     },
 
     // Marks the shop's connection disconnected and deletes its token.

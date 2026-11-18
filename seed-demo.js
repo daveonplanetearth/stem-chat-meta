@@ -214,7 +214,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const database = openDatabase(process.env.DB_PATH || "data/florist.db");
   const store = database.forShop(database.firstShopId());
   const settingsPath = path.resolve(process.env.SETTINGS_PATH || "settings.json");
-  const settings = JSON.parse(fs.readFileSync(fs.existsSync(settingsPath) ? settingsPath : "settings.json", "utf8"));
+  const settings =
+    store.getSettings() ?? JSON.parse(fs.readFileSync(fs.existsSync(settingsPath) ? settingsPath : "settings.json", "utf8"));
 
   if (args.includes("--clear") || args.includes("--reseed")) {
     const removed = store.deleteCustomersWithPrefix(DEMO_PREFIX);

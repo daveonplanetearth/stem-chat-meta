@@ -101,6 +101,28 @@ test("two shops with the same customer never see each other's data", () => {
   database.close();
 });
 
+test("shop settings are saved whole, keep unknown fields, and rename the shop", () => {
+  const database = openDatabase(":memory:");
+  const store = database.forShop(database.createShop({ name: "Petal & Stem" }));
+  assert.equal(store.getSettings(), null);
+  const settings = {
+    shopName: "Petal and Stem",
+    town: "Horsham",
+    openingHours: { Monday: null, Tuesday: { open: "08:30", close: "17:30" } },
+    closedDays: ["Monday"],
+    deliveryZones: [{ name: "Horsham", outcodes: ["RH12"], charge: 5 }],
+    quickReplies: ["Thanks!"],
+    products: [{ name: "Hand-tied bouquet", from: 35 }],
+    quietHoursAfterReply: 6,
+  };
+  store.saveSettings(settings);
+  assert.deepEqual(store.getSettings(), settings);
+  assert.equal(database.getShop(store.shopId).name, "Petal and Stem");
+  store.saveSettings({ ...settings, quickReplies: [] });
+  assert.deepEqual(store.getSettings().quickReplies, []);
+  database.close();
+});
+
 test("a store can only be opened for a shop that exists", () => {
   const database = openDatabase(":memory:");
   assert.throws(() => database.forShop(1), /No shop with id 1/);
