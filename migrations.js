@@ -166,7 +166,8 @@ export const MIGRATIONS = [
     up(db) {
       db.exec(`
         -- shop_id is empty for the super-admin. Emails are stored in lower case.
-        -- The authenticator-app secret is encrypted like shop tokens (see tokens.js).
+        -- The authenticator-app secret is encrypted like shop tokens (see tokens.js). It's set up but
+        -- not yet on until totp_enabled_at is set. totp_last_step stops a code being used twice.
         CREATE TABLE users (
           id                     INTEGER PRIMARY KEY AUTOINCREMENT,
           shop_id                INTEGER REFERENCES shops (id),
@@ -176,6 +177,7 @@ export const MIGRATIONS = [
           totp_secret_encrypted  TEXT,
           totp_key_id            TEXT,
           totp_enabled_at        TEXT,
+          totp_last_step         INTEGER,
           created_at             TEXT NOT NULL,
           last_sign_in_at        TEXT
         );

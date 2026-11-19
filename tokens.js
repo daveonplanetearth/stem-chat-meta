@@ -3,6 +3,7 @@
 // key encrypts; any listed key can decrypt, so to rotate, put a new key first and keep the old
 // one until every token has been re-encrypted. Make a key with: node -e "import('./tokens.js').then(t => console.log(t.newTokenKey()))"
 // Each token is bound to its shop, so a stored token copied to another shop's row won't decrypt.
+// People's authenticator secrets are encrypted the same way, bound to the person.
 
 import crypto from "node:crypto";
 
@@ -54,7 +55,8 @@ export function decryptToken({ tokenEncrypted, keyId }, keys, shopId) {
   try {
     return Buffer.concat([decipher.update(data.subarray(IV_BYTES + TAG_BYTES)), decipher.final()]).toString("utf8");
   } catch {
-    throw new Error(`The stored token for shop ${shopId} couldn't be decrypted (wrong key, wrong shop or damaged)`);
+    const owner = typeof shopId === "number" ? `shop ${shopId}` : shopId;
+    throw new Error(`The stored secret for ${owner} couldn't be decrypted (wrong key, wrong owner or damaged)`);
   }
 }
 
@@ -63,4 +65,6 @@ export function needsRotation({ keyId }, keys) {
   return keyId !== keys.current.id;
 }
 
-const context = (shopId) => Buffer.from(`stem-chat:shop:${shopId}`);
+// What a stored secret is bound to: a shop ID (number) for WhatsApp tokens, or a string such as
+// "user:5" for a person's authenticator secret.
+const context = (owner) => Buffer.from(`stem-chat:${typeof owner === "number" ? `shop:${owner}` : owner}`);

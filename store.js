@@ -201,7 +201,11 @@ export function openDatabase(dbPath = "data/florist.db") {
     userByEmail: db.prepare(`SELECT * FROM users WHERE email = ?`),
     usersForShop: db.prepare(`SELECT * FROM users WHERE shop_id = ? ORDER BY id`),
     setUserName: db.prepare(`UPDATE users SET name = ? WHERE id = ?`),
-    setTotp: db.prepare(`UPDATE users SET totp_secret_encrypted = ?, totp_key_id = ?, totp_enabled_at = ? WHERE id = ?`),
+    setTotpSecret: db.prepare(`
+      UPDATE users SET totp_secret_encrypted = ?, totp_key_id = ?, totp_enabled_at = NULL, totp_last_step = NULL WHERE id = ?
+    `),
+    enableTotp: db.prepare(`UPDATE users SET totp_enabled_at = ?, totp_last_step = ? WHERE id = ? AND totp_secret_encrypted IS NOT NULL`),
+    setTotpLastStep: db.prepare(`UPDATE users SET totp_last_step = ? WHERE id = ?`),
     touchSignIn: db.prepare(`UPDATE users SET last_sign_in_at = ? WHERE id = ?`),
 
     createInvite: db.prepare(
@@ -211,6 +215,7 @@ export function openDatabase(dbPath = "data/florist.db") {
     invitesForShop: db.prepare(`SELECT * FROM invites WHERE shop_id = ? ORDER BY id DESC`),
     revokeInvite: db.prepare(`UPDATE invites SET revoked_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`),
     acceptInvite: db.prepare(`UPDATE invites SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`),
+    extendInvite: db.prepare(`UPDATE invites SET expires_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`),
 
     saveLoginToken: db.prepare(`
       INSERT INTO login_tokens (token_hash, purpose, user_id, invite_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -473,6 +478,19 @@ export function openDatabase(dbPath = "data/florist.db") {
   return {
     forShop,
 
+    // Runs fn inside one transaction: all of its changes are kept, or none are.
+    transaction(fn) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = fn();
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+
     // --- Shops ---
 
     // status: invited, signed_up, details_done, connecting, connected, live or disconnected.
@@ -555,9 +573,20 @@ export function openDatabase(dbPath = "data/florist.db") {
       statements.setUserName.run(name, userId);
     },
 
-    // secretEncrypted and keyId come from encryptToken (tokens.js); null clears it.
-    setTotp(userId, { secretEncrypted = null, keyId = null, at = new Date() } = {}) {
-      statements.setTotp.run(secretEncrypted, keyId, secretEncrypted ? at.toISOString() : null, userId);
+    // Stores a new authenticator secret (from encryptToken in tokens.js), not yet switched on.
+    // Passing nothing removes it.
+    setTotpSecret(userId, { secretEncrypted = null, keyId = null } = {}) {
+      statements.setTotpSecret.run(secretEncrypted, keyId, userId);
+    },
+
+    // Switches the authenticator on, once the person has typed a code from it. step: the code's step.
+    enableTotp(userId, step, at = new Date()) {
+      statements.enableTotp.run(at.toISOString(), step, userId);
+    },
+
+    // The step of the last code used, so it can't be used again.
+    setTotpLastStep(userId, step) {
+      statements.setTotpLastStep.run(step, userId);
     },
 
     touchSignIn(userId, at = new Date()) {
@@ -592,6 +621,11 @@ export function openDatabase(dbPath = "data/florist.db") {
       return Number(statements.acceptInvite.run(at.toISOString(), id).changes) > 0;
     },
 
+    // Gives an unused invitation a new expiry (when David resends it). Returns false if it's used or revoked.
+    extendInvite(id, expiresAt) {
+      return Number(statements.extendInvite.run(expiresAt.toISOString(), id).changes) > 0;
+    },
+
     // --- Emailed links (only hashes are stored; see auth.js) ---
 
     // A new sign-in link replaces the person's older ones; a new invitation link replaces the invitation's.
@@ -600,6 +634,12 @@ export function openDatabase(dbPath = "data/florist.db") {
       if (purpose === "sign_in") statements.retireUserTokens.run(iso, userId, "sign_in");
       if (purpose === "invite") statements.retireInviteTokens.run(iso, inviteId);
       statements.saveLoginToken.run(tokenHash, purpose, userId, inviteId, iso, expiresAt.toISOString());
+    },
+
+    // The link, if it's unused and hasn't expired, without using it up (to show a page first).
+    peekLoginToken(tokenHash, at = new Date()) {
+      const token = statements.findLoginToken.get(tokenHash);
+      return token && !token.used_at && token.expires_at > at.toISOString() ? token : null;
     },
 
     // Marks the link used and returns it, or null if it's unknown, used or expired. Works once, even if
