@@ -17,6 +17,8 @@ import { handleConnect } from "./connect.js";
 import { detailsComplete } from "./details.js";
 import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
+import { createMetaClient } from "./meta.js";
+import { createSetupJob } from "./setup-job.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
@@ -144,15 +146,29 @@ try {
   console.error("EMBEDDED_SIGNUP_EXTRAS isn't valid JSON");
   process.exit(1);
 }
+// Until alerts by email (B7), news for David is logged and kept in the audit log.
+function alertDavid(kind, shopId, detail) {
+  console.warn(`Alert for David: ${kind} for shop ${shopId}: ${detail}`);
+  database.audit({ shopId, action: `alert_${kind}`, detail });
+}
+
+// The background job that finishes connecting a shop after Meta's pop-up (setup-job.js).
+const setupJob = createSetupJob({
+  database,
+  keys,
+  meta: createMetaClient({ appId: META_APP_ID, appSecret: APP_SECRET, graphVersion: GRAPH_VERSION }),
+  alert: alertDavid,
+  // A newly connected (or failed) shop's context is rebuilt, so it uses its new number straight away.
+  onConnected: (id) => shops.delete(id),
+});
+setupJob.start().catch((err) => console.error("Set-up job failed:", err));
+
 const connectContext = {
   database,
   keys,
   signupConfig: { appId: META_APP_ID, configId: META_CONFIG_ID, graphVersion: GRAPH_VERSION, extras: signupExtras },
-  // Until alerts by email (B7), problems for David are logged and kept in the audit log.
-  alert(kind, shopId, detail) {
-    console.warn(`Alert for David: ${kind} for shop ${shopId}: ${detail}`);
-    database.audit({ shopId, action: `alert_${kind}`, detail });
-  },
+  alert: alertDavid,
+  onQueued: () => setupJob.runDue().catch((err) => console.error("Set-up job failed:", err)),
 };
 
 // Behind a host's proxy, requests arrive over HTTPS even though the server sees plain HTTP.

@@ -791,6 +791,11 @@ export function openDatabase(dbPath = "data/florist.db") {
       statements.startNextStep.run(at.toISOString(), step.attempt_id_hash, step.position + 1);
     },
 
+    // Makes the step after this one ready, e.g. after a step that's allowed to fail (the syncs).
+    startStepAfter(step, at = new Date()) {
+      statements.startNextStep.run(at.toISOString(), step.attempt_id_hash, step.position + 1);
+    },
+
     retryStep(step, { retryAt, error, requestId = null, at = new Date() }) {
       statements.retryStep.run(retryAt.toISOString(), error, requestId, at.toISOString(), step.id);
     },
