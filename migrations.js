@@ -297,6 +297,16 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 5,
+    name: "Columns added after migrations 3 and 4 had run",
+    // Migrations 3 and 4 were changed after they had already run on some databases. This adds any
+    // of those columns a database is missing; on newer databases it changes nothing.
+    up(db) {
+      addColumns(db, "users", { totp_last_step: "INTEGER" });
+      addColumns(db, "connect_attempts", { previous_status: "TEXT", code_encrypted: "TEXT", code_key_id: "TEXT" });
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

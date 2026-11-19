@@ -197,6 +197,25 @@ try {
     connect.run(2, "waba.1", "pn.1");
   });
 
+  test("a database that ran the first versions of migrations 3 and 4 gets their later columns", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 2) });
+    // Migrations 3 and 4 as they first ran, without the columns added to them afterwards.
+    db.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, shop_id INTEGER, email TEXT NOT NULL UNIQUE, name TEXT,
+        role TEXT NOT NULL, totp_secret_encrypted TEXT, totp_key_id TEXT, totp_enabled_at TEXT, created_at TEXT NOT NULL, last_sign_in_at TEXT);
+      CREATE TABLE connect_attempts (id_hash TEXT PRIMARY KEY, shop_id INTEGER NOT NULL, user_id INTEGER, status TEXT NOT NULL DEFAULT 'started',
+        created_at TEXT NOT NULL, used_at TEXT, finished_at TEXT, waba_id TEXT, session_event TEXT, token_encrypted TEXT, key_id TEXT, error TEXT);
+      PRAGMA user_version = 4;
+    `);
+    migrate(db);
+    assert.equal(schemaVersion(db), LATEST);
+    assert.ok(columns(db, "users").includes("totp_last_step"));
+    for (const column of ["previous_status", "code_encrypted", "code_key_id"]) {
+      assert.ok(columns(db, "connect_attempts").includes(column), column);
+    }
+  });
+
   test("the store opens through migrations", () => {
     const file = path.join(folder, "store.db");
     const database = quiet(() => openDatabase(file));
