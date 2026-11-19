@@ -2,9 +2,10 @@
 // of Connect WhatsApp queues these steps in setup_steps; they run in order, one at a time, in the
 // background. Every step checks whether its work is already done, so after a restart it's safe to
 // run again. Each step gets up to three tries when Meta is busy or unreachable; a failure that
-// won't fix itself (an expired code, a bad token) stops at once. The two syncs may fail without
-// stopping the job, since a shop works without its past chats; any other failure stops it, puts the
-// shop back where it was and alerts David.
+// won't fix itself (an expired code, a bad token) stops at once. The syncs and the Flows and
+// templates may fail without stopping the job, since a shop works without its past chats and falls
+// back to asking questions in the chat; any other failure stops it, puts the shop back where it was
+// and alerts David.
 
 import { decryptToken, encryptToken } from "./tokens.js";
 
@@ -22,10 +23,10 @@ const MAX_TRIES = 3;
 // Waits before the second and third tries. Meta's code lasts only 5 minutes, so these are short.
 const RETRY_SECONDS = [20, 90];
 const SYNC_WINDOW_HOURS = 24;
-const SOFT_STEPS = new Set(["sync_contacts", "sync_history"]);
+const SOFT_STEPS = new Set(["sync_contacts", "sync_history", "flows_templates"]);
 
-// meta: from createMetaClient (meta.js). setUpFlowsAndTemplates({ shopId, wabaId, token }): creates the
-// shop's Flows and templates and returns { flowIds, templateNames } (step 5). alert(kind, shopId, detail),
+// meta: from createMetaClient (meta.js). setUpFlowsAndTemplates({ shopName, wabaId, token }): creates the
+// shop's Flows and templates and returns { flowIds, templateNames }, plus { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
 // onConnected(shopId): hooks for the server. now: replaceable in tests.
 export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = null, alert = () => {}, onConnected = () => {}, now = () => new Date() }) {
   const attemptToken = (attempt) =>
@@ -86,10 +87,12 @@ export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = 
 
     async flows_templates(attempt) {
       if (!setUpFlowsAndTemplates) return { result: { skipped: true } };
-      const created = await setUpFlowsAndTemplates({ shopId: attempt.shop_id, wabaId: attempt.waba_id, token: attemptToken(attempt) });
+      const shopName = database.getShop(attempt.shop_id).name;
+      const created = await setUpFlowsAndTemplates({ shopName, wabaId: attempt.waba_id, token: attemptToken(attempt) });
+      // Whatever was made is kept, even if something else couldn't be.
+      database.setConnectionSetup(attempt.shop_id, { flowIds: created.flowIds ?? {}, templateNames: created.templateNames ?? {} });
       if (created.error) return created;
-      database.setConnectionSetup(attempt.shop_id, created);
-      return { result: created };
+      return { result: { flowIds: created.flowIds, templateNames: created.templateNames } };
     },
 
     async finish(attempt) {
@@ -152,7 +155,7 @@ export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = 
     }
     database.failStep(step, { error: outcome.error, requestId: outcome.requestId ?? null, at: now() });
     if (SOFT_STEPS.has(step.step)) {
-      alert("sync_failed", attempt.shop_id, `${step.step}: ${outcome.error}`);
+      alert("step_failed", attempt.shop_id, `${step.step}: ${outcome.error}`);
       database.startStepAfter(step, now());
     } else {
       stop(attempt, step, outcome.error);

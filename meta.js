@@ -10,7 +10,8 @@ const RETRYABLE_CODES = new Set([1, 2, 4, 17, 32, 341, 613, 80007, 130429, 13100
 export function createMetaClient({ appId, appSecret, graphVersion = "v23.0", fetch = globalThis.fetch }) {
   const base = `https://graph.facebook.com/${graphVersion}`;
 
-  async function call(method, path, { token = null, body = null, query = null } = {}) {
+  // body: sent as JSON. form: a FormData (for uploading a Flow's JSON).
+  async function call(method, path, { token = null, body = null, form = null, query = null } = {}) {
     const url = new URL(`${base}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
     let response;
@@ -21,7 +22,7 @@ export function createMetaClient({ appId, appSecret, graphVersion = "v23.0", fet
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body: form ?? (body ? JSON.stringify(body) : undefined),
       });
     } catch (err) {
       return { ok: false, data: null, requestId: null, error: `Couldn't reach Meta: ${err.cause?.code ?? err.message}`, retryable: true };
@@ -65,6 +66,47 @@ export function createMetaClient({ appId, appSecret, graphVersion = "v23.0", fet
       return call("POST", `/${encodeURIComponent(phoneNumberId)}/smb_app_data`, {
         token,
         body: { messaging_product: "whatsapp", sync_type: syncType },
+      });
+    },
+
+    // --- Flows and message templates (shop-setup.js) ---
+
+    // data.data: [{ id, name, status }].
+    listFlows(wabaId, token) {
+      return call("GET", `/${encodeURIComponent(wabaId)}/flows`, { token, query: { fields: "id,name,status", limit: "100" } });
+    },
+
+    // A new draft Flow; data.id is its ID.
+    createFlow(wabaId, token, name) {
+      return call("POST", `/${encodeURIComponent(wabaId)}/flows`, { token, body: { name, categories: ["OTHER"] } });
+    },
+
+    // Uploads the Flow's screens; data.validation_errors lists anything Meta doesn't accept.
+    uploadFlowJson(flowId, token, json) {
+      const form = new FormData();
+      form.append("name", "flow.json");
+      form.append("asset_type", "FLOW_JSON");
+      form.append("file", new Blob([JSON.stringify(json)], { type: "application/json" }), "flow.json");
+      return call("POST", `/${encodeURIComponent(flowId)}/assets`, { token, form });
+    },
+
+    publishFlow(flowId, token) {
+      return call("POST", `/${encodeURIComponent(flowId)}/publish`, { token });
+    },
+
+    // data.data: [{ name, status, category, language }].
+    listTemplates(wabaId, token) {
+      return call("GET", `/${encodeURIComponent(wabaId)}/message_templates`, {
+        token,
+        query: { fields: "name,status,category,language", limit: "100" },
+      });
+    },
+
+    // Submits a template for Meta's approval; data.status is usually PENDING.
+    createTemplate(wabaId, token, { name, language, category, text, example }) {
+      return call("POST", `/${encodeURIComponent(wabaId)}/message_templates`, {
+        token,
+        body: { name, language, category, components: [{ type: "BODY", text, example: { body_text: [example] } }] },
       });
     },
   };

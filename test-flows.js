@@ -133,7 +133,8 @@ test("builds the message that opens a Flow", () => {
 test("templates have matching examples for every placeholder", () => {
   for (const t of TEMPLATES) {
     const placeholders = t.text.match(/\{\{\d+\}\}/g) ?? [];
-    assert.equal(placeholders.length, t.example.length, t.name);
+    assert.equal(placeholders.length, t.example("Petal & Stem").length, t.name);
+    assert.equal(t.category, "UTILITY", t.name);
     assert.ok(/^[a-z0-9_]+$/.test(t.name));
   }
 });

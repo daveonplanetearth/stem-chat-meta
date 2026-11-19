@@ -131,7 +131,7 @@ await test("a refused sync is logged and David told, but the shop still connects
   await s.job.runDue();
   assert.deepEqual(s.steps().slice(3), [["sync_contacts", "done"], ["sync_history", "failed"], ["flows_templates", "done"], ["finish", "done"]]);
   assert.equal(s.database.getShop(s.shopId).status, "connected");
-  assert.ok(s.alerts.some((a) => a.kind === "sync_failed" && /sync_history/.test(a.detail)));
+  assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /sync_history/.test(a.detail)));
 });
 
 await test("once the 24-hour window has passed, the syncs aren't attempted", async () => {
@@ -142,7 +142,7 @@ await test("once the 24-hour window has passed, the syncs aren't attempted", asy
   assert.equal(s.meta.calls.filter((c) => c[0] === "startSync").length, 0);
   assert.deepEqual(s.steps().slice(3, 5), [["sync_contacts", "failed"], ["sync_history", "failed"]]);
   assert.equal(s.database.getShop(s.shopId).status, "connected");
-  assert.match(s.alerts.find((a) => a.kind === "sync_failed").detail, /24-hour window/);
+  assert.match(s.alerts.find((a) => a.kind === "step_failed").detail, /24-hour window/);
 });
 
 await test("a number already active for another shop stops the job and tells David which shop", async () => {
@@ -173,16 +173,27 @@ await test("after a restart mid-step the step runs again, and finished work isn'
 await test("the shop's Flows and templates are created and saved on its connection", async () => {
   const made = [];
   const s = setup({
-    setUpFlowsAndTemplates: async ({ shopId, wabaId, token }) => {
-      made.push([shopId, wabaId, token]);
+    setUpFlowsAndTemplates: async ({ shopName, wabaId, token }) => {
+      made.push([shopName, wabaId, token]);
       return { flowIds: { wedding: "flow-w", funeral: "flow-f" }, templateNames: { customerFollowUp: "customer_follow_up" } };
     },
   });
   await s.job.runDue();
-  assert.deepEqual(made, [[s.shopId, WABA, "EAAB-shop-token"]]);
+  assert.deepEqual(made, [["Boulevard Florists", WABA, "EAAB-shop-token"]]);
   const connection = s.database.activeConnection(s.shopId);
   assert.deepEqual(connection.flowIds, { wedding: "flow-w", funeral: "flow-f" });
   assert.deepEqual(connection.templateNames, { customerFollowUp: "customer_follow_up" });
+});
+
+await test("if the Flows or templates can't all be made, what was made is kept and the shop still connects", async () => {
+  const s = setup({
+    setUpFlowsAndTemplates: async () => ({ flowIds: { wedding: "flow-w" }, templateNames: {}, error: "Couldn't submit templates: order_ready: Invalid parameter", retryable: false }),
+  });
+  await s.job.runDue();
+  assert.deepEqual(s.steps().slice(5), [["flows_templates", "failed"], ["finish", "done"]]);
+  assert.deepEqual(s.database.activeConnection(s.shopId).flowIds, { wedding: "flow-w" });
+  assert.equal(s.database.getShop(s.shopId).status, "connected");
+  assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /flows_templates/.test(a.detail)));
 });
 
 console.log(`\n${passed} tests passed`);

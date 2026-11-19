@@ -146,7 +146,7 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `shop-defaults.js`, `reset-authenticator.js` | The settings an invited shop starts with; `npm run reset-authenticator` |
 | `conversation.js` | The customer conversation: menu, keywords, postcodes, bouquets, forms, handover |
 | `florist.js`, `scheduler.js` | Optional phone alerts and relay; digest, nudges and window warnings |
-| `flows.js`, `templates.js`, `setup-meta.js` | Wedding and funeral forms, message templates, and `npm run setup` |
+| `flows.js`, `templates.js`, `setup-meta.js` | Wedding and funeral forms, message templates, and `npm run setup` (`shop "Name"` creates them on the account in .env, as connecting a shop does; `status` lists them) |
 | `hours.js`, `delivery.js`, `time.js` | Opening hours, delivery by postcode, UK-time helpers |
 | `store.js`, `migrations.js` | SQLite storage for shops, connections and each shop's data; numbered database upgrades, with a copy saved first |
 | `tokens.js`, `demo-import.js` | Encrypting shops' tokens (`TOKEN_KEYS`); moving `settings.json` and the `.env` WhatsApp values into the first shop |

@@ -8,7 +8,7 @@ import { createMetaClient } from "./meta.js";
 function fakeMeta(replies) {
   const requests = [];
   const fetch = async (url, init) => {
-    requests.push({ url: new URL(url), method: init.method, auth: init.headers.Authorization, body: init.body ? JSON.parse(init.body) : null });
+    requests.push({ url: new URL(url), method: init.method, auth: init.headers.Authorization, body: typeof init.body === "string" ? JSON.parse(init.body) : null, form: init.body instanceof FormData ? init.body : null });
     const reply = replies.shift();
     if (reply instanceof Error) throw reply;
     return {
@@ -88,6 +88,40 @@ await test("Meta being busy or unreachable is worth retrying; a bad token or req
   const expired = await meta.client.exchangeCode("old");
   assert.equal(expired.error, "This code has expired. (code 100)");
   assert.equal(expired.retryable, false);
+});
+
+await test("Flows and templates are listed, created, uploaded and published with the shop's token", async () => {
+  const meta = fakeMeta([
+    { status: 200, body: { data: [] } },
+    { status: 200, body: { id: "flow-1" } },
+    { status: 200, body: { success: true, validation_errors: [] } },
+    { status: 200, body: { success: true } },
+    { status: 200, body: { data: [] } },
+    { status: 200, body: { id: "t-1", status: "PENDING", category: "UTILITY" } },
+  ]);
+  await meta.client.listFlows("waba-1", "t");
+  assert.equal((await meta.client.createFlow("waba-1", "t", "Wedding enquiry (Boulevard)")).data.id, "flow-1");
+  await meta.client.uploadFlowJson("flow-1", "t", { version: "6.3", screens: [] });
+  await meta.client.publishFlow("flow-1", "t");
+  await meta.client.listTemplates("waba-1", "t");
+  await meta.client.createTemplate("waba-1", "t", { name: "order_ready", language: "en_GB", category: "UTILITY", text: "Hi {{1}}", example: ["Emma"] });
+
+  assert.deepEqual(meta.requests.map((r) => [r.method, r.url.pathname]), [
+    ["GET", "/v23.0/waba-1/flows"],
+    ["POST", "/v23.0/waba-1/flows"],
+    ["POST", "/v23.0/flow-1/assets"],
+    ["POST", "/v23.0/flow-1/publish"],
+    ["GET", "/v23.0/waba-1/message_templates"],
+    ["POST", "/v23.0/waba-1/message_templates"],
+  ]);
+  assert.deepEqual(meta.requests[1].body, { name: "Wedding enquiry (Boulevard)", categories: ["OTHER"] });
+  assert.deepEqual(meta.requests[5].body, {
+    name: "order_ready", language: "en_GB", category: "UTILITY",
+    components: [{ type: "BODY", text: "Hi {{1}}", example: { body_text: [["Emma"]] } }],
+  });
+  assert.equal(meta.requests[2].body, null, "the Flow's screens go as a form upload, not JSON");
+  assert.equal(meta.requests[2].form.get("asset_type"), "FLOW_JSON");
+  assert.equal(JSON.parse(await meta.requests[2].form.get("file").text()).version, "6.3");
 });
 
 console.log(`\n${passed} tests passed`);

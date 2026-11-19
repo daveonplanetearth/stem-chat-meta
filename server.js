@@ -19,6 +19,7 @@ import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
 import { createMetaClient } from "./meta.js";
 import { createSetupJob } from "./setup-job.js";
+import { createShopSetup } from "./shop-setup.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
@@ -153,10 +154,12 @@ function alertDavid(kind, shopId, detail) {
 }
 
 // The background job that finishes connecting a shop after Meta's pop-up (setup-job.js).
+const meta = createMetaClient({ appId: META_APP_ID, appSecret: APP_SECRET, graphVersion: GRAPH_VERSION });
 const setupJob = createSetupJob({
   database,
   keys,
-  meta: createMetaClient({ appId: META_APP_ID, appSecret: APP_SECRET, graphVersion: GRAPH_VERSION }),
+  meta,
+  setUpFlowsAndTemplates: createShopSetup({ meta, templateLanguage: TEMPLATE_LANGUAGE }),
   alert: alertDavid,
   // A newly connected (or failed) shop's context is rebuilt, so it uses its new number straight away.
   onConnected: (id) => shops.delete(id),
