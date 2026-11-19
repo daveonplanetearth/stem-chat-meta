@@ -1,61 +1,18 @@
 // Stem Chat, the Admin Console at /admin: what a florist sees for their shop.
-// - People sign in with their own account (account.js); the old shared ADMIN_PASSWORD is being retired
+// - Only for people signed in with their own account: the server checks that first (account.js)
 // - Switch WhatsApp automation on or off
 // - See the last 30 days: enquiries, ones caught while closed, reply times
 // - See recent enquiries
-// - Edit the shop's name, address, reply time and opening hours
+// - Shop details, in details.js
 
-import crypto from "node:crypto";
 import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
 import { TYPE_LABELS, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
 import { handleInbox, waitingCount } from "./inbox.js";
-import { PRODUCT, adminHeader, esc, footer, loginBrand, page } from "./layout.js";
+import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
 
-const SESSION_HOURS = 12;
-const COOKIE = "fm_admin";
 const SHORT_TYPES = { wedding: "Wedding", funeral: "Funeral", florist: "Talk to florist", general: "Message" };
-
-// --- Login sessions: a signed cookie holding the expiry time ---
-
-function sessionKey(password, secret) {
-  return crypto.createHash("sha256").update(`${password}:${secret}`).digest();
-}
-
-export function signSession(password, secret, now = Date.now()) {
-  const expires = now + SESSION_HOURS * 60 * 60 * 1000;
-  const mac = crypto.createHmac("sha256", sessionKey(password, secret)).update(String(expires)).digest("hex");
-  return `${expires}.${mac}`;
-}
-
-export function verifySession(token, password, secret, now = Date.now()) {
-  if (!token || !password) return false;
-  const [expires, mac] = String(token).split(".");
-  if (!expires || !mac || Number(expires) < now) return false;
-  const expected = crypto.createHmac("sha256", sessionKey(password, secret)).update(expires).digest("hex");
-  const a = Buffer.from(mac);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-function samePassword(given, actual) {
-  const a = crypto.createHash("sha256").update(String(given)).digest();
-  const b = crypto.createHash("sha256").update(String(actual)).digest();
-  return crypto.timingSafeEqual(a, b);
-}
-
-function readCookie(req, name) {
-  for (const part of String(req.headers.cookie ?? "").split(";")) {
-    const [key, ...rest] = part.trim().split("=");
-    if (key === name) return decodeURIComponent(rest.join("="));
-  }
-  return null;
-}
-
-function isHttps(req) {
-  return req.headers["x-forwarded-proto"] === "https";
-}
 
 // --- Settings form ---
 
@@ -121,29 +78,6 @@ function formatWhen(iso) {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-export function renderLogin({ error, configured = true } = {}) {
-  const message = configured
-    ? error
-      ? `<div class="notice err">${esc(error)}</div>`
-      : ""
-    : `<div class="notice err">Set ADMIN_PASSWORD in .env (or your host's settings) to use ${PRODUCT}.</div>`;
-  return page(
-    `${PRODUCT} – log in`,
-    `<main class="wrap login">
-      <div class="card">
-        ${loginBrand()}
-        <p class="muted">The WhatsApp assistant for your flower shop. Every enquiry, beautifully arranged.</p>
-        ${message}
-        <form method="post" action="/admin/login">
-          <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <p><button type="submit">Log in</button></p>
-        </form>
-      </div>
-    </main>`
-  );
 }
 
 export function renderDashboard({ settings, summary, status, errors = [], notice = null, formValues = null, account = null }) {
@@ -247,10 +181,10 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
 
 // --- Routes ---
 
-// Handles /admin pages. Returns true if it handled the request.
+// Handles /admin pages for the shop in ctx. The server only calls it for someone signed in, with
+// ctx.account set (see requireAccount in account.js). Returns true if it handled the request.
 export async function handleAdmin({ req, res, url, readBody, ctx }) {
   if (!url.pathname.startsWith("/admin")) return false;
-  const { password, secret } = ctx;
 
   const send = (status, html, headers = {}) => {
     res.writeHead(status, {
@@ -266,48 +200,13 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     res.end();
   };
 
-  // People signed in with their own account (account.js) have already been checked by the server.
-  // Everyone else uses the old shared password, which is being retired.
-  const signedIn = Boolean(ctx.account);
-  if (!signedIn && !password) {
-    send(503, renderLogin({ configured: false }));
-    return true;
-  }
-
-  // Log in and out.
-  if (!signedIn && url.pathname === "/admin/login") {
-    if (req.method === "POST") {
-      const form = new URLSearchParams((await readBody(req)).toString("utf8"));
-      if (samePassword(form.get("password") ?? "", password)) {
-        const cookie = `${COOKIE}=${encodeURIComponent(signSession(password, secret))}; Path=/admin; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${isHttps(req) ? "; Secure" : ""}`;
-        redirect("/admin", { "Set-Cookie": cookie });
-      } else {
-        await new Promise((r) => setTimeout(r, 800)); // slow down guessing
-        send(401, renderLogin({ error: "That password isn't right." }));
-      }
-      return true;
-    }
-    send(200, renderLogin());
-    return true;
-  }
-
-  if (!signedIn && !verifySession(readCookie(req, COOKIE), password, secret)) {
-    if (url.pathname.startsWith("/admin/api/") || url.pathname.startsWith("/admin/media/")) {
-      res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify({ error: "logged_out" }));
-    } else {
-      redirect("/admin/login");
-    }
+  if (!ctx.account) {
+    redirect("/login");
     return true;
   }
 
   // The inbox, its data and photos.
   if (await handleInbox({ req, res, url, readBody, ctx })) return true;
-
-  if (url.pathname === "/admin/logout" && req.method === "POST") {
-    redirect("/admin/login", { "Set-Cookie": `${COOKIE}=; Path=/admin; HttpOnly; SameSite=Lax; Max-Age=0` });
-    return true;
-  }
 
   if (url.pathname === "/admin/toggle" && req.method === "POST") {
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));

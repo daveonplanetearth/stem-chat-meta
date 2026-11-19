@@ -185,14 +185,11 @@ export function footer() {
 }
 
 // The top bar shared by the dashboard and the inbox.
-// account: { superAdmin, viewingAs } for people signed in with their own account (see account.js),
-// or null for the old shared password, which is being retired.
+// account: { superAdmin, viewingAs } for the signed-in person (see account.js).
 export function adminHeader({ shopName, active, waiting = 0, account = null }) {
   const current = (name) => (active === name ? ' aria-current="page"' : "");
   const badge = waiting > 0 ? ` <span class="count" id="nav-count">${waiting}</span>` : ` <span class="count" id="nav-count" hidden></span>`;
-  const signOut = account
-    ? `<form method="post" action="/logout" style="margin:0"><button class="secondary" type="submit">Sign out</button></form>`
-    : `<form method="post" action="/admin/logout" style="margin:0"><button class="secondary" type="submit">Log out</button></form>`;
+  const signOut = `<form method="post" action="/logout" style="margin:0"><button class="secondary" type="submit">Sign out</button></form>`;
   const banner = account?.viewingAs
     ? `<div class="viewing-as"><div class="wrap">You're viewing <strong>${esc(shopName)}</strong> as the ${PRODUCT} super-admin. This is recorded.
         <form method="post" action="/super/close"><button class="secondary" type="submit">Close shop</button></form></div></div>`

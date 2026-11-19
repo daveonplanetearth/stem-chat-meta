@@ -16,7 +16,7 @@ const BASE = `http://localhost:${PORT}`;
 const env = {
   PATH: process.env.PATH, PORT: String(PORT), VERIFY_TOKEN: "vt", APP_SECRET: "sec",
   TOKEN_KEYS: `k1:${crypto.randomBytes(32).toString("base64")}`, DB_PATH: `${dir}/t.db`, SETTINGS_PATH: `${dir}/none.json`,
-  PHONE_NUMBER_ID: "demo-pn", ACCESS_TOKEN: "fake", WABA_ID: "fake-waba", ADMIN_PASSWORD: "pw",
+  PHONE_NUMBER_ID: "demo-pn", ACCESS_TOKEN: "fake", WABA_ID: "fake-waba", ADMIN_PASSWORD: "pw-no-longer-used",
   SUPER_ADMIN_EMAIL: "david@example.com", TERMS_VERSION: "draft-1",
 };
 const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "server.js"], { cwd: path.dirname(new URL(import.meta.url).pathname), env });
@@ -110,11 +110,13 @@ try {
   check("the opening is in Recent activity", r.body.includes("opened_shop"), "");
   check("Boulevard has moved on to Details done", r.body.includes("Details done"), "");
 
-  // Protections and the old password.
+  // Protections, and the retired shared password.
   r = await go("POST", "/login", { form: { email: "x@example.com" }, headers: { origin: "https://evil.example" } });
   check("a form posted from another site is refused", r.status === 403, r.status);
   r = await go("GET", "/admin");
-  check("no session + ADMIN_PASSWORD set: old login still works", r.status === 303 && r.location === "/admin/login", `${r.status} ${r.location}`);
+  check("without a session the console sends you to sign in, even with ADMIN_PASSWORD still set", r.status === 303 && r.location === "/login", `${r.status} ${r.location}`);
+  r = await go("POST", "/admin/login", { form: { password: "pw-no-longer-used" } });
+  check("the old password login is gone", r.status === 303 && r.location === "/login" && !r.cookie?.startsWith("fm_admin"), `${r.status} ${r.location}`);
   r = await go("GET", "/admin/api/conversations", { cookie: "sc_session=made-up", headers: { "x-requested-with": "inbox" } });
   check("a bad session gets 401 from the inbox API", r.status === 401, r.status);
 

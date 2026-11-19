@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseSettingsForm, renderDashboard, renderLogin, signSession, verifySession } from "./admin.js";
+import { parseSettingsForm, renderDashboard } from "./admin.js";
 import { handleIncoming } from "./conversation.js";
 import { DEMO_PREFIX, generateDemoData, seedStore } from "./seed-demo.js";
 import { formatMinutes, summarise } from "./stats.js";
@@ -41,19 +41,6 @@ function validForm(overrides = {}) {
   }
   return formFrom({ ...values, ...overrides });
 }
-
-await test("sessions: valid, expired, tampered and wrong password", () => {
-  const token = signSession("pw", "secret", 1000);
-  assert.equal(verifySession(token, "pw", "secret", 2000), true);
-  assert.equal(verifySession(token, "pw", "secret", 1000 + 13 * HOUR), false);
-  const tampered = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
-  assert.equal(verifySession(tampered, "pw", "secret", 2000), false);
-  const longer = `${Number(token.split(".")[0]) + HOUR}.${token.split(".")[1]}`;
-  assert.equal(verifySession(longer, "pw", "secret", 2000), false, "can't extend the expiry");
-  assert.equal(verifySession(token, "other", "secret", 2000), false);
-  assert.equal(verifySession(null, "pw", "secret", 2000), false);
-  assert.equal(verifySession("garbage", "pw", "secret", 2000), false);
-});
 
 await test("settings form: valid input is saved, closed days follow the hours", () => {
   const before = structuredClone(settings);
@@ -178,7 +165,7 @@ await test("demo data: seeds the store without open enquiries, and clears cleanl
   assert.throws(() => store.deleteCustomersWithPrefix("44"), /at least 6 digits/);
 });
 
-await test("dashboard and login pages render with escaped content", () => {
+await test("the dashboard renders with escaped content", () => {
   const store = newShopStore();
   seedStore(store, generateDemoData({ settings, now }));
   const evil = { ...settings, shopName: "<script>alert(1)</script>" };
@@ -194,8 +181,6 @@ await test("dashboard and login pages render with escaped content", () => {
   assert.match(html, /Caught while closed/);
   assert.match(html, /Recent enquiries/);
   assert.match(html, /Turn off/);
-  assert.match(renderLogin(), /Password/);
-  assert.match(renderLogin({ configured: false }), /ADMIN_PASSWORD/);
 });
 
 console.log(`\n${passed} tests passed`);

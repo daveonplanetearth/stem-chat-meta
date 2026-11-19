@@ -11,7 +11,8 @@ A WhatsApp Cloud API service for a fictional florist, "Petal & Stem, Horsham", w
 - **The assistant steps aside** as soon as the team replies, and can be handed back with one tap
 - **Optional phone alerts:** the florist's phone can still get alerts, now with a link to the conversation in the inbox, and can still reply by quoting them
 - **Morning digest, nudges and 24-hour window warnings;** message templates for when the window has closed
-- **Admin Console:** on/off switch, last 30 days, recent enquiries, shop settings and quick replies
+- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (hours, delivery areas, greeting, quick replies, alerts)
+- **Sign-in without passwords:** emailed sign-in links, invitations for new shops, and an authenticator app for the super-admin
 - **Demo data, deployment files** and a step-by-step `DEPLOY.md`
 
 ## Requirements
@@ -46,11 +47,28 @@ npm run seed-demo    # optional: 4 weeks of made-up conversations and enquiries
 npm run dev          # start the server
 ```
 
-Then open `http://localhost:3000/admin/inbox` and log in with `ADMIN_PASSWORD`. Upgrading from an earlier week? Your database upgrades automatically, and a copy of it is saved in `data/` first (`florist.db.v….bak`). To refresh the demo data with this week's more realistic messages, run `npm run seed-demo -- --reseed`.
+Then open `http://localhost:3000/login` and sign in (see **Signing in** below). Upgrading from an earlier week? Your database upgrades automatically, and a copy of it is saved in `data/` first (`florist.db.v….bak`). To refresh the demo data with this week's more realistic messages, run `npm run seed-demo -- --reseed`.
+
+## Signing in
+
+Nobody has a password. People sign in with a link emailed to them, which works once, for 15 minutes.
+
+| Setting | What it does |
+| --- | --- |
+| `SUPER_ADMIN_EMAIL` | Your address. Signing in with it makes you the super-admin, who invites shops at `/super` and can open any shop |
+| `TERMS_VERSION` | The version of the terms, privacy notice and data processing agreement owners accept. Invitations can't be sent until it's set (e.g. `draft-1` for testing); changing it asks owners to accept again |
+| `ACS_ENDPOINT`, `ACS_ACCESS_KEY`, `ACS_SENDER_ADDRESS` | Azure Communication Services, for sending the emails. Without them, locally, emails (and their links) are printed in the server log instead. Check them with `npm run test-email -- you@example.com` |
+| `PUBLIC_URL` | Where the app is reached, for the links in emails (defaults to `http://localhost:PORT`) |
+
+**The super-admin's first sign-in:** go to `/login`, enter `SUPER_ADMIN_EMAIL`, open the link and press **Sign in**, then scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password) and enter its code. After that, each sign-in is a link plus a code. Sessions last 12 hours.
+
+**Shops:** on `/super`, enter the shop's name and the owner's email to send an invitation (valid 7 days; resend or revoke from the same page). The owner gives their name, accepts the terms and lands on **Shop details**. Owners stay signed in for 30 days and can add an authenticator app from **Account**.
+
+**Lost phone?** On the server, `npm run reset-authenticator -- someone@example.com` removes their authenticator and signs them out everywhere; they set up a new one at their next sign-in.
 
 ## Several shops
 
-One server can serve many florists. Each incoming message is routed to its shop by the WhatsApp number it was sent to (Meta's phone number ID), each shop replies from its own number with its own token, and shops never see each other's customers, messages or settings. The Admin Console and inbox still show the first shop, until shops sign in for themselves.
+One server can serve many florists. Each incoming message is routed to its shop by the WhatsApp number it was sent to (Meta's phone number ID), each shop replies from its own number with its own token, and shops never see each other's customers, messages or settings. Each owner signs in to their own shop; the super-admin can open any shop, and every opening is recorded.
 
 To try it locally without a second real number:
 
@@ -80,7 +98,7 @@ The server log shows which shop handled each message. Replies from the test shop
 | **Live updates** | Checks for new messages every 5 seconds. The browser tab and the Inbox tab show how many are waiting, and **Sound** plays a short chime when a new one arrives. |
 | **On a phone** | The list and the conversation become separate screens, with a Back button |
 
-Quick replies are edited in the Admin Console under **Shop settings**, one per line.
+Quick replies are edited on the **Shop details** page, one per line.
 
 **Replies from the WhatsApp Business app.** If a florist keeps using the WhatsApp Business app on the shop's number (coexistence), replies typed there can also appear in the inbox: subscribe the app's webhook to the coexistence message echo field in Meta (check Meta's coexistence docs for its current name). The inbox records them as the team's replies.
 
@@ -105,7 +123,7 @@ See `DEPLOY.md`. Set `PUBLIC_URL` to your host's address so phone alerts link to
 
 ## Changing the shop's settings
 
-Most settings are in the Admin Console: name, address, reply time, opening hours and quick replies. For the rest (delivery zones, products, the florist alert phone), copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
+Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies and the florist alert phone. For products, copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
 
 ```bash
 npm run shop-settings -- export          # writes shop-settings.json (add --shop=2 for another shop)
@@ -123,7 +141,9 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `shop-context.js`, `whatsapp.js` | One shop's store, settings, number, token and sender; sending all message types, uploading and fetching photos |
 | `inbox.js` | The inbox's data and actions: list, conversation, reply, photo, follow-up, hand back, done, photos, app echoes |
 | `inbox-client.js` | The inbox page's script (live updates, reply box, photos), served at `/admin/inbox.js` |
-| `admin.js`, `layout.js`, `stats.js` | Admin Console login, dashboard, settings; shared page layout; the 30-day summary |
+| `admin.js`, `details.js`, `layout.js`, `stats.js` | Admin Console dashboard; the Shop details page; shared page layout; the 30-day summary |
+| `account.js`, `auth.js`, `totp.js`, `qr.js`, `email.js` | Sign-in pages and the super-admin's `/super`; the sign-in rules; authenticator codes; QR codes; sending email through Azure |
+| `shop-defaults.js`, `reset-authenticator.js` | The settings an invited shop starts with; `npm run reset-authenticator` |
 | `conversation.js` | The customer conversation: menu, keywords, postcodes, bouquets, forms, handover |
 | `florist.js`, `scheduler.js` | Optional phone alerts and relay; digest, nudges and window warnings |
 | `flows.js`, `templates.js`, `setup-meta.js` | Wedding and funeral forms, message templates, and `npm run setup` |
@@ -138,7 +158,7 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 
 ## Notes
 
-- The inbox uses the one shared Admin Console password, which is fine for a demo. A real product would give each member of staff their own login, so the inbox could show who replied.
+- Each shop has one owner login for now. Staff logins (so the inbox could show who replied) come later.
 - Photos are fetched from Meta when the inbox shows them. Meta keeps media for a limited time, so very old photos may no longer load.
 - Demo customers use Ofcom's TV and film number range (07700 900xxx), so they can never be real people.
 - Never commit or share `.env` or the `data` folder: they contain secrets and customers' messages.

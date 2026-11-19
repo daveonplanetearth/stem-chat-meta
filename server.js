@@ -10,7 +10,7 @@
 
 import http from "node:http";
 import path from "node:path";
-import { SESSION_COOKIE, handleAccount, readCookie, requireAccount } from "./account.js";
+import { handleAccount, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
 import { detailsComplete } from "./details.js";
@@ -39,7 +39,6 @@ const {
   TEMPLATE_LANGUAGE = "en_GB",
   NUDGE_AFTER_MINUTES = "120",
   CHECK_EVERY_MINUTES = "5",
-  ADMIN_PASSWORD = "",
   SETTINGS_PATH = "settings.json",
   PUBLIC_URL = "",
   SUPER_ADMIN_EMAIL = "",
@@ -193,22 +192,17 @@ const server = http.createServer(async (req, res) => {
     if (await handleAccount({ req, res, url, readBody, ctx: { auth, database, secure: isSecure, clientIp } })) return;
 
     if (url.pathname.startsWith("/admin")) {
-      // Signed in with an account: the console and inbox for that person's shop (or the one the
-      // super-admin has opened). The old shared password still works for the first shop until it's retired.
-      if (readCookie(req, SESSION_COOKIE) || !ADMIN_PASSWORD) {
-        const signedIn = requireAccount({ req, res, url, auth, secure: isSecure(req) });
-        if (!signedIn) return;
-        const id = auth.shopForSession(signedIn.session);
-        if (!id) {
-          res.writeHead(303, { Location: "/super", "Cache-Control": "no-store" });
-          return res.end();
-        }
-        const superAdmin = signedIn.session.user.role === "super_admin";
-        const ctx = { ...adminContextFor(id), account: { superAdmin, viewingAs: superAdmin } };
-        await handleAdmin({ req, res, url, readBody, ctx });
-        return;
+      // The console and inbox for the signed-in person's shop, or the shop the super-admin has opened.
+      const signedIn = requireAccount({ req, res, url, auth, secure: isSecure(req) });
+      if (!signedIn) return;
+      const id = auth.shopForSession(signedIn.session);
+      if (!id) {
+        res.writeHead(303, { Location: "/super", "Cache-Control": "no-store" });
+        return res.end();
       }
-      await handleAdmin({ req, res, url, readBody, ctx: { ...adminContextFor(demo.shopId), password: ADMIN_PASSWORD } });
+      const superAdmin = signedIn.session.user.role === "super_admin";
+      const ctx = { ...adminContextFor(id), account: { superAdmin, viewingAs: superAdmin } };
+      await handleAdmin({ req, res, url, readBody, ctx });
       return;
     }
   } catch (err) {
@@ -237,8 +231,6 @@ function adminContextFor(id) {
   const s = shop(id);
   return {
     store: s.store,
-    password: "",
-    secret: APP_SECRET,
     floristId: s.floristId,
     shopNumber: s.shopNumber ? `+${s.shopNumber}` : "",
     forms: s.flowIds.wedding || s.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
@@ -283,7 +275,6 @@ server.listen(Number(PORT), () => {
   console.log(`Listening on http://localhost:${PORT}`);
   console.log(`Demo shop page: http://localhost:${PORT}/shop`);
   console.log(`Sign in: http://localhost:${PORT}/login${SUPER_ADMIN_EMAIL ? ` (super-admin: ${SUPER_ADMIN_EMAIL})` : ""}`);
-  if (ADMIN_PASSWORD) console.log(`Old shared-password login, for the first shop until it's retired: http://localhost:${PORT}/admin/login`);
   for (const { id, name } of database.listShops()) {
     const s = shop(id);
     console.log(

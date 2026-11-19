@@ -51,7 +51,7 @@
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     if (res.status === 401) {
-      location.href = "/admin/login";
+      location.href = "/login";
       throw new Error("Logged out");
     }
     const data = await res.json().catch(() => ({}));
