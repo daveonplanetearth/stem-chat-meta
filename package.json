@@ -16,7 +16,8 @@
     "add-test-shop": "node --disable-warning=ExperimentalWarning --env-file=.env add-test-shop.js",
     "test-message": "node --env-file=.env send-test-message.js",
     "shop-settings": "node --disable-warning=ExperimentalWarning --env-file=.env shop-settings.js",
-    "test-email": "node --env-file=.env send-test-email.js"
+    "test-email": "node --env-file=.env send-test-email.js",
+    "reset-authenticator": "node --disable-warning=ExperimentalWarning --env-file=.env reset-authenticator.js"
   },
   "engines": {
     "node": ">=22.13"

@@ -315,4 +315,22 @@ await test("an owner can't open another shop", async () => {
   assert.notEqual(ctx.auth.shopForSession(ctx.auth.readSession(owner.sessionId)), other.shopId);
 });
 
+await test("a lost phone: resetting the authenticator ends every session and asks for a new one", async () => {
+  const { resetAuthenticator } = await import("./reset-authenticator.js");
+  const ctx = setup();
+  const sessionId = await adminSession(ctx);
+  const userId = ctx.auth.readSession(sessionId).user.id;
+  const { secret } = ctx.auth.startTotpSetup(userId);
+  ctx.auth.confirmTotpSetup(sessionId, totpCode(secret, stepAt(ctx.clock.now)));
+
+  assert.deepEqual(resetAuthenticator(ctx.database, "DAVID@example.com"), { found: true, sessionsEnded: 1 });
+  assert.equal(ctx.auth.readSession(sessionId), null);
+  assert.equal(ctx.database.getUser(userId).totp_secret_encrypted, null);
+  assert.equal(ctx.database.auditLog()[0].action, "authenticator_reset");
+
+  const next = await adminSession(ctx);
+  assert.equal(ctx.auth.secondFactorNeeded(ctx.auth.readSession(next)), "setup");
+  assert.deepEqual(resetAuthenticator(ctx.database, "nobody@example.com"), { found: false, sessionsEnded: 0 });
+});
+
 console.log(`\n${passed} tests passed`);
