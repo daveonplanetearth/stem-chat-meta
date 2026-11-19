@@ -123,6 +123,9 @@ export const STYLE = `
   .qr svg { max-width:100%; height:auto; border-radius:8px; }
   .setup-fallback { margin:8px 0 4px; font-size:14px; }
   .setup-fallback summary { cursor:pointer; color:var(--muted); }
+  .zones { display:grid; gap:12px; }
+  fieldset.zone { border:1px solid var(--line); border-radius:14px; padding:4px 14px 10px; margin:0; }
+  fieldset.zone legend { font-weight:700; font-size:14px; padding:0 6px; }
   .code-input { font-size:24px; letter-spacing:6px; text-align:center; }
   .setup-key { font-family:ui-monospace,monospace; font-size:18px; letter-spacing:2px; word-break:break-all; background:var(--bg); padding:10px 12px; border-radius:12px; }
   table.shops { width:100%; border-collapse:collapse; font-size:14px; }
@@ -199,6 +202,7 @@ export function adminHeader({ shopName, active, waiting = 0, account = null }) {
     <nav class="tabs" aria-label="${PRODUCT}">
       <a href="/admin"${current("dashboard")}>Dashboard</a>
       <a href="/admin/inbox"${current("inbox")}>Inbox${badge}</a>
+      <a href="/admin/details"${current("details")}>Shop details</a>
       ${account?.superAdmin ? `<a href="/super">All shops</a>` : ""}
       ${account ? `<a href="/account"${current("account")}>Account</a>` : ""}
       ${signOut}

@@ -13,6 +13,7 @@ import path from "node:path";
 import { SESSION_COOKIE, handleAccount, readCookie, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
+import { detailsComplete } from "./details.js";
 import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
 import { isOpenNow } from "./hours.js";
@@ -243,7 +244,16 @@ function adminContextFor(id) {
     forms: s.flowIds.wedding || s.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
     templates: Boolean(s.templateNames.floristAlert || s.templateNames.customerFollowUp),
     getSettings: s.getSettings,
-    saveSettings: s.saveSettings,
+    // Saving rebuilds the shop's context (so a new florist phone is used straight away), and moves a
+    // newly signed-up shop on to "details done" once the assistant can answer the basics.
+    saveSettings(updated) {
+      s.saveSettings(updated);
+      shops.delete(id);
+      if (database.getShop(id).status === "signed_up" && detailsComplete(updated)) {
+        database.setShopStatus(id, "details_done");
+        database.shopEvent(id, "details_done");
+      }
+    },
     isEnabled: s.isEnabled,
     setEnabled: s.setEnabled,
     // For the inbox

@@ -77,11 +77,16 @@ export function formatOpeningHours(settings) {
 }
 
 // Greeting for customers who contact the shop while it's closed (sent with the menu).
+// The shop's own greeting from Shop details ({name} becomes the customer's name), or the standard one.
+function hello(settings, name, standard) {
+  return settings.greeting ? settings.greeting.replaceAll("{name}", name) : standard;
+}
+
 export function closedMessage(settings, name, now = new Date()) {
   const next = nextOpening(settings, now);
   const reopen = next ? `We'll reply when we open ${next.when} at ${next.time}.` : "We'll reply as soon as we can.";
   return (
-    `Thanks for your message, ${name}! ${settings.shopName} is closed right now. ${reopen} ` +
+    `${hello(settings, name, `Thanks for your message, ${name}!`)} ${settings.shopName} is closed right now. ${reopen} ` +
     `In the meantime, choose an option below and I'll help where I can.`
   );
 }
@@ -90,7 +95,7 @@ export function closedMessage(settings, name, now = new Date()) {
 export function openMessage(settings, name) {
   const replyTime = settings.usualReplyTime ?? "shortly";
   return (
-    `Hi ${name}! Thanks for messaging ${settings.shopName}. One of the team will reply ${replyTime}. ` +
+    `${hello(settings, name, `Hi ${name}! Thanks for messaging ${settings.shopName}.`)} One of the team will reply ${replyTime}. ` +
     `Choose an option below, or just type your message.`
   );
 }

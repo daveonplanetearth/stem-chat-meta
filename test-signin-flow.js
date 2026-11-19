@@ -78,7 +78,22 @@ try {
   check("accepting without ticking the terms is refused", r.status === 400 && r.body.includes("tick the box"), r.status);
   r = await go("POST", "/invite", { form: { token: inv, name: "Sally", accept: "yes" } });
   const sally = r.cookie;
-  check("accepting signs Sally in and opens her console", r.status === 303 && r.location === "/admin?notice=welcome" && Boolean(sally), `${r.status} ${r.location}`);
+  check("accepting signs Sally in and opens her shop details", r.status === 303 && r.location === "/admin/details" && Boolean(sally), `${r.status} ${r.location}`);
+  r = await go("GET", "/admin/details", { cookie: sally });
+  check("Shop details asks for the basics first", r.status === 200 && r.body.includes("Delivery areas") && r.body.includes("at least one delivery area"), r.status);
+  r = await go("POST", "/admin/details/delivery", { cookie: sally, form: { zone_name_0: "Horsham", zone_outcodes_0: "rh12 RH13", zone_charge_0: "x" } });
+  check("a bad delivery charge is refused, and the typing is kept", r.status === 400 && r.body.includes("delivery charge") && r.body.includes("RH12, RH13"), r.status);
+  r = await go("POST", "/admin/details/delivery", { cookie: sally, form: { zone_name_0: "Horsham", zone_outcodes_0: "rh12 RH13", zone_charge_0: "5", zone_cutoff_0: "13:00" } });
+  check("a delivery area saves", r.status === 303 && r.location === "/admin/details?saved=delivery#delivery", `${r.status} ${r.location}`);
+  const about = { shopName: "Boulevard Florists", town: "Horsham", collectionAddress: "1 West Street, Horsham", usualReplyTime: "within an hour" };
+  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]) Object.assign(about, { [`open_${day}`]: "09:00", [`close_${day}`]: "17:30" });
+  about.closed_Sunday = "on";
+  r = await go("POST", "/admin/details/about", { cookie: sally, form: about });
+  check("the shop's address and hours save", r.status === 303, r.status);
+  r = await go("POST", "/admin/details/alerts", { cookie: sally, form: { floristAlertPhone: "07700 900999", quietHoursAfterReply: "6" } });
+  check("the florist's alert phone saves", r.status === 303, r.status);
+  r = await go("GET", "/admin/details", { cookie: sally });
+  check("saved details show again, with the phone in full", r.body.includes("+447700900999") && r.body.includes("1 West Street"), "");
   r = await go("GET", "/admin", { cookie: sally });
   check("Sally's console shows Boulevard Florists", r.status === 200 && r.body.includes("Boulevard Florists") && !r.body.includes("This is recorded"), r.status);
   r = await go("GET", "/admin/api/conversations", { cookie: sally, headers: { "x-requested-with": "inbox" } });
@@ -93,6 +108,7 @@ try {
   check("the console shows the super-admin banner", r.status === 200 && r.body.includes("viewing-as") && r.body.includes("This is recorded"), r.status);
   r = await go("GET", "/super", { cookie: david });
   check("the opening is in Recent activity", r.body.includes("opened_shop"), "");
+  check("Boulevard has moved on to Details done", r.body.includes("Details done"), "");
 
   // Protections and the old password.
   r = await go("POST", "/login", { form: { email: "x@example.com" }, headers: { origin: "https://evil.example" } });

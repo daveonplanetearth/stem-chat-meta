@@ -6,16 +6,15 @@
 // - Edit the shop's name, address, reply time and opening hours
 
 import crypto from "node:crypto";
+import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
 import { TYPE_LABELS, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
 import { handleInbox, waitingCount } from "./inbox.js";
 import { PRODUCT, adminHeader, esc, footer, loginBrand, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
 
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const SESSION_HOURS = 12;
 const COOKIE = "fm_admin";
-const REPLY_TIMES = ["within 15 minutes", "within 30 minutes", "within an hour", "within 2 hours", "the same day"];
 const SHORT_TYPES = { wedding: "Wedding", funeral: "Funeral", florist: "Talk to florist", general: "Message" };
 
 // --- Login sessions: a signed cookie holding the expiry time ---
@@ -148,7 +147,6 @@ export function renderLogin({ error, configured = true } = {}) {
 }
 
 export function renderDashboard({ settings, summary, status, errors = [], notice = null, formValues = null, account = null }) {
-  const s = formValues ?? settings;
   const next = nextOpening(settings);
   const shopNow = status.shopOpen ? "Open now" : `Closed${next ? `, opens ${next.when} at ${next.time}` : ""}`;
   const maxType = Math.max(1, ...Object.values(summary.byType));
@@ -172,25 +170,6 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
         })
         .join("")
     : `<tr><td colspan="4" class="muted">No enquiries yet.</td></tr>`;
-
-  const replyOptions = [...new Set([...REPLY_TIMES, s.usualReplyTime].filter(Boolean))]
-    .map((t) => `<option ${t === s.usualReplyTime ? "selected" : ""}>${esc(t)}</option>`)
-    .join("");
-
-  const hoursRows = DAYS.map((day) => {
-    const h = s.openingHours?.[day];
-    return `<span class="day">${day}</span>
-      <input type="time" name="open_${day}" value="${esc(h?.open ?? "09:00")}" aria-label="${day} opening time">
-      <input type="time" name="close_${day}" value="${esc(h?.close ?? "17:00")}" aria-label="${day} closing time">
-      <label><input type="checkbox" name="closed_${day}" ${h ? "" : "checked"}> Closed</label>`;
-  }).join("");
-
-  const zoneRows = (settings.deliveryZones ?? [])
-    .map(
-      (z) =>
-        `<tr><td>${esc(z.name)}</td><td>${esc(z.outcodes.join(", "))}</td><td>£${Number(z.charge).toFixed(2)}</td><td>${esc(z.sameDayCutoff ?? "No same day")}</td></tr>`
-    )
-    .join("");
 
   const noticeHtml = notice ? `<div class="notice ok">${esc(notice)}</div>` : "";
   const errorHtml = errors.length
@@ -253,38 +232,13 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
       </section>
 
       <section class="card">
-        <h2>Shop settings</h2>
-        <p class="muted">Used in replies straight away. Currently:<br>${esc(formatOpeningHours(settings)).replace(/\n/g, "<br>")}</p>
-        <form method="post" action="/admin/settings">
-          <div class="grid">
-            <div>
-              <label for="shopName">Shop name</label>
-              <input id="shopName" name="shopName" type="text" value="${esc(s.shopName)}" maxlength="40" required>
-              <label for="town">Town</label>
-              <input id="town" name="town" type="text" value="${esc(s.town)}" maxlength="40" required>
-            </div>
-            <div>
-              <label for="collectionAddress">Address</label>
-              <input id="collectionAddress" name="collectionAddress" type="text" value="${esc(s.collectionAddress)}" maxlength="120" required>
-              <label for="usualReplyTime">We usually reply</label>
-              <select id="usualReplyTime" name="usualReplyTime">${replyOptions}</select>
-            </div>
-          </div>
-          <label>Opening hours</label>
-          <div class="hours">${hoursRows}</div>
-          <label for="quickReplies">Quick replies for the inbox (one per line)</label>
-          <textarea id="quickReplies" name="quickReplies" rows="5">${esc((s.quickReplies ?? []).join("\n"))}</textarea>
-          <p><button type="submit">Save settings</button></p>
-        </form>
-      </section>
-
-      <section class="card">
-        <h2>Delivery zones</h2>
-        <div class="table-scroll"><table>
-          <thead><tr><th>Zone</th><th>Postcodes</th><th>Charge</th><th>Same-day cut-off</th></tr></thead>
-          <tbody>${zoneRows}</tbody>
-        </table></div>
-        <p class="muted" style="margin-bottom:0">In this demo, delivery zones and products are edited in settings.json.</p>
+        <h2>Shop details</h2>
+        <p class="muted">Used in replies straight away:</p>
+        <p>${esc(formatOpeningHours(settings)).replace(/\n/g, "<br>")}</p>
+        <p>${(settings.deliveryZones ?? []).length
+          ? `Delivering to ${esc(settings.deliveryZones.map((z) => z.name).join(", "))}.`
+          : "No delivery areas yet, so the assistant can't answer delivery questions."}</p>
+        <p><a href="/admin/details">Change your shop details</a></p>
       </section>
     </main>
     ${footer()}`
@@ -386,22 +340,46 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     );
   };
 
-  if (url.pathname === "/admin/settings" && req.method === "POST") {
+  // Shop details: one page, four sections that each save on their own.
+  const details = (status, extra = {}) =>
+    send(
+      status,
+      renderDetails({
+        settings: ctx.getSettings(),
+        waiting: waitingCount(ctx.store),
+        account: ctx.account ?? null,
+        complete: detailsComplete(ctx.getSettings()),
+        ...extra,
+      })
+    );
+
+  if (url.pathname === "/admin/details" && req.method === "GET") {
+    const saved = url.searchParams.get("saved");
+    details(200, {
+      section: SECTIONS.includes(saved) ? saved : null,
+      notice: SECTIONS.includes(saved) ? "Saved. Replies use it straight away." : null,
+    });
+    return true;
+  }
+
+  const detailsSection = url.pathname.match(/^\/admin\/details\/(about|delivery|messages|alerts)$/);
+  if (detailsSection && req.method === "POST") {
+    const section = detailsSection[1];
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));
-    const { settings, errors } = parseSettingsForm(form, ctx.getSettings());
+    const parse = { about: parseSettingsForm, delivery: parseDeliveryForm, messages: parseMessagesForm, alerts: parseAlertsForm }[section];
+    const { settings, errors } = parse(form, ctx.getSettings());
     if (errors.length) {
-      dashboard({ errors, formValues: settings });
+      details(400, { section, errors, formValues: settings });
       return true;
     }
     ctx.saveSettings(settings);
-    console.log("Admin: shop settings saved");
-    redirect("/admin?notice=saved");
+    console.log(`Admin: shop details saved (${section})`);
+    redirect(`/admin/details?saved=${section}#${section}`);
     return true;
   }
 
   if (url.pathname === "/admin" && req.method === "GET") {
     const notices = {
-      saved: "Settings saved. Replies use them straight away.",
       on: "WhatsApp automation is on.",
       off: "WhatsApp automation is off. Messages are still saved.",
     };

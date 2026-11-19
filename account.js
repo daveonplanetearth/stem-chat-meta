@@ -354,7 +354,7 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
         sendHtml(res, 400, renderInvite({ token, shopName: found.shop.name, email: found.invite.email, error: result.error, name }));
         return true;
       }
-      redirect(res, "/admin?notice=welcome", signedInCookie(result));
+      redirect(res, "/admin/details", signedInCookie(result));
       return true;
     }
     const token = url.searchParams.get("token") ?? "";

@@ -178,6 +178,16 @@ async function replyToChoice(id, ctx) {
 
     case "products": {
       const lines = (settings.products ?? []).map((p) => `• ${p.name}: ${formatPrice(p.price)}`);
+      if (lines.length === 0) {
+        return [
+          {
+            kind: "text",
+            body:
+              "Every bouquet is made to order. Tell us the occasion, any colours or flowers you love, and your budget, " +
+              "and the team will reply with ideas. You can also send your postcode to check delivery.",
+          },
+        ];
+      }
       return [
         {
           kind: "text",
