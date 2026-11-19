@@ -94,6 +94,12 @@ try {
   check("the florist's alert phone saves", r.status === 303, r.status);
   r = await go("GET", "/admin/details", { cookie: sally });
   check("saved details show again, with the phone in full", r.body.includes("+447700900999") && r.body.includes("1 West Street"), "");
+  r = await go("GET", "/admin/connect", { cookie: sally });
+  check("the WhatsApp tab explains connecting, and says it isn't set up on this server", r.status === 200 && r.body.includes("What happens") && r.body.includes("isn't set up on this server"), r.status);
+  r = await go("POST", "/api/whatsapp/connect/start", { cookie: sally, form: {} });
+  check("connecting can't start until Embedded Signup is set up", r.status === 503 && r.body.includes("not_configured"), r.status);
+  r = await go("GET", "/api/whatsapp/status", { cookie: sally });
+  check("the status API answers for Sally's shop", r.status === 200 && JSON.parse(r.body).shopStatus === "details_done", r.status);
   r = await go("GET", "/admin", { cookie: sally });
   check("Sally's console shows Boulevard Florists", r.status === 200 && r.body.includes("Boulevard Florists") && !r.body.includes("This is recorded"), r.status);
   r = await go("GET", "/admin/api/conversations", { cookie: sally, headers: { "x-requested-with": "inbox" } });

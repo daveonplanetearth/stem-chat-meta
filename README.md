@@ -66,6 +66,12 @@ Nobody has a password. People sign in with a link emailed to them, which works o
 
 **Lost phone?** On the server, `npm run reset-authenticator -- someone@example.com` removes their authenticator and signs them out everywhere; they set up a new one at their next sign-in.
 
+## Connecting a shop's WhatsApp
+
+Owners connect their own WhatsApp Business number from the **WhatsApp** tab, keeping the WhatsApp Business app on their phone (Meta calls this coexistence). The button opens Meta's Embedded Signup pop-up; afterwards a background job finishes the set-up in about a minute: it swaps Meta's code for the shop's token (stored encrypted), saves the number, subscribes Stem Chat to it, starts the contacts and history syncs (Meta allows these once, within 24 hours), creates the shop's Flows and templates, and marks the shop connected. Each step is logged and retried if Meta is busy; the page shows the progress.
+
+It needs `META_APP_ID`, `META_CONFIG_ID` (and the same app's `APP_SECRET`) in `.env`; without them the WhatsApp tab says it isn't set up. Meta has to be able to reach the server's `/webhook`, so locally that means your fixed ngrok domain. The super-admin sees the steps on the WhatsApp tab when they open a shop, but only the owner can connect.
+
 ## Several shops
 
 One server can serve many florists. Each incoming message is routed to its shop by the WhatsApp number it was sent to (Meta's phone number ID), each shop replies from its own number with its own token, and shops never see each other's customers, messages or settings. Each owner signs in to their own shop; the super-admin can open any shop, and every opening is recorded.

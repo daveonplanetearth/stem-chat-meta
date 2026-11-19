@@ -13,7 +13,8 @@ import path from "node:path";
 import { handleAccount, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
-import { handleConnect } from "./connect.js";
+import { STEP_LABELS, handleConnect } from "./connect.js";
+import { renderConnectPage } from "./connect-page.js";
 import { detailsComplete } from "./details.js";
 import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
@@ -306,6 +307,19 @@ function adminContextFor(id) {
     sendToCustomer: (waId, reply) => s.sendOutgoing({ ...reply, to: waId }),
     uploadMedia: s.uploadMedia,
     fetchMedia: s.fetchMedia,
+    // The Connect WhatsApp page, with this shop's connection and the latest set-up attempt.
+    connectPage(common) {
+      const attempt = database.latestAttempt(id);
+      return renderConnectPage({
+        ...common,
+        shopStatus: database.getShop(id).status,
+        connection: database.activeConnection(id),
+        attempt,
+        steps: attempt ? database.stepsForAttempt(attempt.id_hash).map((st) => ({ label: STEP_LABELS[st.step] ?? st.step, status: st.status })) : [],
+        configured: Boolean(META_APP_ID && META_CONFIG_ID),
+        isOwner: !common.account?.superAdmin,
+      });
+    },
   };
 }
 

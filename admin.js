@@ -277,6 +277,12 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     return true;
   }
 
+  // Connecting WhatsApp (connect-page.js); the server supplies the shop's connection and progress.
+  if (url.pathname === "/admin/connect" && req.method === "GET" && ctx.connectPage) {
+    send(200, ctx.connectPage({ settings: ctx.getSettings(), waiting: waitingCount(ctx.store), account: ctx.account }));
+    return true;
+  }
+
   if (url.pathname === "/admin" && req.method === "GET") {
     const notices = {
       on: "WhatsApp automation is on.",

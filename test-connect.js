@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { hashSecret } from "./auth.js";
 import { handleConnect } from "./connect.js";
+import { renderConnectPage } from "./connect-page.js";
 import { SETUP_STEPS } from "./setup-job.js";
 import { parseSignupEvent } from "./signup-events.js";
 import { openDatabase } from "./store.js";
@@ -158,6 +159,51 @@ await test("status shows the stage, the connection and each set-up step's progre
   assert.equal(status.attempt.status, "running");
   assert.deepEqual(status.attempt.steps[0], { step: "exchange_code", label: "Connecting", status: "pending" });
   assert.equal(status.attempt.steps.length, SETUP_STEPS.length);
+});
+
+await test("start is refused while Embedded Signup isn't set up on the server", async () => {
+  const s = setup();
+  const r = await (async () => {
+    const res = { status: null, body: null, writeHead(st) { this.status = st; }, end(b) { this.body = b; } };
+    await handleConnect({
+      req: { method: "POST" }, res, url: new URL("http://localhost/api/whatsapp/connect/start"), readBody: async () => Buffer.from(""),
+      session: s.session, shopId: s.shopId,
+      ctx: { database: s.database, keys, signupConfig: { appId: "", configId: "" } },
+    });
+    return { status: res.status, json: JSON.parse(res.body) };
+  })();
+  assert.equal(r.status, 503);
+  assert.equal(r.json.error, "not_configured");
+  assert.equal(s.database.getShop(s.shopId).status, "details_done");
+});
+
+const page = (state) => renderConnectPage({ settings: { shopName: "Boulevard <Florists>" }, shopStatus: "details_done", connection: null, attempt: null, configured: true, isOwner: true, ...state });
+
+await test("the Connect page explains what happens and shows the button to the owner", () => {
+  const html = page({});
+  assert.match(html, /id="connect"/);
+  assert.match(html, /180 days of past chats/);
+  assert.match(html, /Broadcast lists become read-only/);
+  assert.match(html, /WhatsApp for Windows isn't supported/);
+  assert.ok(!html.includes("Boulevard <Florists>"), "the shop name is escaped");
+  const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.doesNotThrow(() => new Function(script), "the page's script is valid JavaScript");
+  assert.match(script, /connect\.facebook\.net\/en_US\/sdk\.js/);
+  assert.match(script, /facebook\\\.com\$/, "only messages from Facebook are read");
+});
+
+await test("the Connect page: not set up, not the owner, connecting, connected, and after a failed or cancelled try", () => {
+  assert.match(page({ configured: false }), /isn't set up on this server yet/);
+  assert.doesNotMatch(page({ configured: false }), /id="connect"/);
+  assert.match(page({ isOwner: false }), /Only the shop's owner can connect/);
+  const running = page({ shopStatus: "connecting", attempt: { status: "running" }, steps: [{ label: "Connecting", status: "done" }, { label: "Syncing contacts", status: "running" }] });
+  assert.match(running, /id="progress"/);
+  assert.match(running, /<li class="done">Connecting<\/li><li class="running">Syncing contacts<\/li>/);
+  const connected = page({ shopStatus: "connected", connection: { display_number: "447700900200", verified_name: "Boulevard Florists", connected_at: "2026-11-20T10:00:00Z" } });
+  assert.match(connected, /\+447700900200/);
+  assert.doesNotMatch(connected, /id="connect"/);
+  assert.match(page({ attempt: { status: "failed" } }), /couldn't finish connecting last time/);
+  assert.match(page({ attempt: { status: "cancelled" } }), /you can connect any time/);
 });
 
 console.log(`\n${passed} tests passed`);

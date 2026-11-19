@@ -14,7 +14,7 @@ import { encryptToken } from "./tokens.js";
 // Stages a shop can start connecting from (not before it's signed up, not while connecting).
 const CAN_CONNECT_FROM = new Set(["signed_up", "details_done", "disconnected", "connected", "live"]);
 
-const STEP_LABELS = {
+export const STEP_LABELS = {
   exchange_code: "Connecting",
   find_number: "Finding your number",
   subscribe_app: "Linking Stem Chat",
@@ -27,6 +27,7 @@ const STEP_LABELS = {
 // What the page can say for each outcome; never Meta's raw wording or another shop's details.
 const MESSAGES = {
   already_connected: "This shop already has a WhatsApp number connected.",
+  not_configured: "Connecting WhatsApp isn't set up on this server yet.",
   not_ready: "Finish signing up before connecting WhatsApp.",
   in_progress: "Connecting is already under way. Give it a minute.",
   expired: "That took too long. Please press Connect WhatsApp again.",
@@ -81,6 +82,10 @@ export async function handleConnect({ req, res, url, readBody, session, shopId, 
   }
 
   if (p === "/api/whatsapp/connect/start") {
+    if (!ctx.signupConfig?.appId || !ctx.signupConfig?.configId) {
+      refuse(503, "not_configured");
+      return true;
+    }
     if (database.activeConnection(shopId)) {
       refuse(409, "already_connected");
       return true;
