@@ -242,4 +242,56 @@ test("terms acceptances, the audit log and shop events are recorded", () => {
   database.close();
 });
 
+test("connect attempts are used once, within 30 minutes, and drop their token when they end", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Boulevard" });
+  database.createAttempt({ idHash: "a1", shopId, at: t("10:00:00") });
+  database.createAttempt({ idHash: "a2", shopId, at: t("10:00:00") });
+  assert.equal(database.useAttempt("a1", { status: "running", wabaId: "waba.1", at: t("10:31:00") }), null, "too old");
+  const used = database.useAttempt("a2", { status: "running", wabaId: "waba.1", sessionEvent: "{}", at: t("10:05:00") });
+  assert.deepEqual([used.status, used.waba_id], ["running", "waba.1"]);
+  assert.equal(database.useAttempt("a2", { status: "running", at: t("10:06:00") }), null, "only once");
+
+  database.setAttemptToken("a2", { tokenEncrypted: "sealed", keyId: "k1" });
+  assert.equal(database.getAttempt("a2").token_encrypted, "sealed");
+  database.finishAttempt("a2", "finished", { at: t("10:10:00") });
+  const finished = database.getAttempt("a2");
+  assert.deepEqual([finished.status, finished.token_encrypted, finished.key_id], ["finished", null, null]);
+  assert.equal(database.latestAttempt(shopId).id_hash, "a2");
+  database.close();
+});
+
+test("set-up steps run in order, one at a time, and can retry, fail and recover after a restart", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Boulevard" });
+  database.createAttempt({ idHash: "a1", shopId, at: t("10:00:00") });
+  database.addSetupSteps("a1", shopId, ["first", "second", "third"], t("10:00:00"));
+
+  const first = database.dueStep(t("10:00:00"));
+  assert.equal(first.step, "first");
+  assert.ok(database.claimStep(first.id, t("10:00:01")));
+  assert.equal(database.claimStep(first.id, t("10:00:01")), null, "can't be claimed twice");
+  assert.equal(database.dueStep(t("10:00:02")), null, "the second waits for the first");
+  database.completeStep(database.stepsForAttempt("a1")[0], { requestId: "req-1", result: { ok: 1 }, at: t("10:00:02") });
+
+  const second = database.dueStep(t("10:00:03"));
+  assert.equal(second.step, "second");
+  database.claimStep(second.id, t("10:00:03"));
+  database.retryStep(database.stepsForAttempt("a1")[1], { retryAt: t("10:01:00"), error: "Meta said 500", at: t("10:00:04") });
+  assert.equal(database.dueStep(t("10:00:30")), null, "waits until its retry time");
+  assert.equal(database.dueStep(t("10:01:00")).step, "second");
+
+  database.claimStep(second.id, t("10:01:00"));
+  assert.equal(database.recoverRunningSteps(t("10:02:00")), 1, "a crash mid-step leaves it to run again");
+  database.claimStep(second.id, t("10:02:00"));
+  database.failStep(database.stepsForAttempt("a1")[1], { error: "gave up", at: t("10:02:01") });
+
+  const steps = database.stepsForAttempt("a1");
+  assert.deepEqual(steps.map((s) => [s.step, s.status, s.attempts]), [["first", "done", 1], ["second", "failed", 3], ["third", "pending", 0]]);
+  assert.deepEqual(steps[0].result, { ok: 1 });
+  assert.equal(steps[0].meta_request_id, "req-1");
+  assert.equal(database.dueStep(t("11:00:00")), null, "nothing runs after a failure");
+  database.close();
+});
+
 console.log(`\n${passed} tests passed`);

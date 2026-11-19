@@ -245,6 +245,53 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "Connecting WhatsApp",
+    // Each press of Connect WhatsApp is an attempt; the set-up job's steps for it are its log.
+    up(db) {
+      db.exec(`
+        -- id: the one-time attempt ID given to the page (stored as a hash). The business token from
+        -- Meta is kept here, encrypted, until the phone number is known and the connection is saved.
+        -- session_event: Meta's raw Embedded Signup event, for David to read if something goes wrong.
+        CREATE TABLE connect_attempts (
+          id_hash          TEXT PRIMARY KEY,
+          shop_id          INTEGER NOT NULL REFERENCES shops (id),
+          user_id          INTEGER REFERENCES users (id),
+          status           TEXT NOT NULL DEFAULT 'started' CHECK (status IN
+                             ('started', 'running', 'finished', 'cancelled', 'failed')),
+          created_at       TEXT NOT NULL,
+          used_at          TEXT,
+          finished_at      TEXT,
+          waba_id          TEXT,
+          session_event    TEXT,
+          token_encrypted  TEXT,
+          key_id           TEXT,
+          error            TEXT
+        );
+        CREATE INDEX connect_attempts_by_shop ON connect_attempts (shop_id, created_at);
+
+        -- The set-up job's queue and log: one row per step per attempt. next_run_at: when a waiting or
+        -- failed-but-retrying step should run. meta_request_id: Meta's request ID, for support.
+        CREATE TABLE setup_steps (
+          id               INTEGER PRIMARY KEY AUTOINCREMENT,
+          attempt_id_hash  TEXT NOT NULL REFERENCES connect_attempts (id_hash),
+          shop_id          INTEGER NOT NULL REFERENCES shops (id),
+          position         INTEGER NOT NULL,
+          step             TEXT NOT NULL,
+          status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'failed')),
+          attempts         INTEGER NOT NULL DEFAULT 0,
+          next_run_at      TEXT,
+          meta_request_id  TEXT,
+          result           TEXT,
+          error            TEXT,
+          updated_at       TEXT NOT NULL,
+          UNIQUE (attempt_id_hash, step)
+        );
+        CREATE INDEX setup_steps_due ON setup_steps (status, next_run_at);
+      `);
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

@@ -243,6 +243,47 @@ export function openDatabase(dbPath = "data/florist.db") {
     ),
     hasAccepted: db.prepare(`SELECT 1 AS yes FROM acceptances WHERE user_id = ? AND terms_version = ?`),
 
+    // --- Connecting WhatsApp ---
+    createAttempt: db.prepare(`INSERT INTO connect_attempts (id_hash, shop_id, user_id, created_at) VALUES (?, ?, ?, ?)`),
+    getAttempt: db.prepare(`SELECT * FROM connect_attempts WHERE id_hash = ?`),
+    latestAttempt: db.prepare(`SELECT * FROM connect_attempts WHERE shop_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`),
+    useAttempt: db.prepare(`
+      UPDATE connect_attempts SET used_at = ?, status = ?, waba_id = ?, session_event = ?
+      WHERE id_hash = ? AND status = 'started' AND used_at IS NULL AND created_at > ?
+    `),
+    finishAttempt: db.prepare(`
+      UPDATE connect_attempts SET status = ?, finished_at = ?, error = ?, token_encrypted = NULL, key_id = NULL WHERE id_hash = ?
+    `),
+    setAttemptToken: db.prepare(`UPDATE connect_attempts SET token_encrypted = ?, key_id = ? WHERE id_hash = ?`),
+    addSetupStep: db.prepare(`
+      INSERT INTO setup_steps (attempt_id_hash, shop_id, position, step, next_run_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    `),
+    dueStep: db.prepare(`
+      SELECT * FROM setup_steps WHERE status = 'pending' AND next_run_at IS NOT NULL AND next_run_at <= ?
+      ORDER BY next_run_at, position LIMIT 1
+    `),
+    claimStep: db.prepare(`UPDATE setup_steps SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'`),
+    getStep: db.prepare(`SELECT * FROM setup_steps WHERE id = ?`),
+    completeStep: db.prepare(`
+      UPDATE setup_steps SET status = 'done', meta_request_id = ?, result = ?, error = NULL, next_run_at = NULL, updated_at = ? WHERE id = ?
+    `),
+    startNextStep: db.prepare(`
+      UPDATE setup_steps SET next_run_at = ? WHERE attempt_id_hash = ? AND position = ? AND status = 'pending'
+    `),
+    retryStep: db.prepare(`
+      UPDATE setup_steps SET status = 'pending', next_run_at = ?, error = ?, meta_request_id = ?, updated_at = ? WHERE id = ?
+    `),
+    failStep: db.prepare(`
+      UPDATE setup_steps SET status = 'failed', next_run_at = NULL, error = ?, meta_request_id = ?, updated_at = ? WHERE id = ?
+    `),
+    stepsForAttempt: db.prepare(`SELECT * FROM setup_steps WHERE attempt_id_hash = ? ORDER BY position`),
+    recoverRunningSteps: db.prepare(`UPDATE setup_steps SET status = 'pending', next_run_at = ?, updated_at = ? WHERE status = 'running'`),
+    connectionForWaba: db.prepare(`SELECT * FROM whatsapp_connections WHERE waba_id = ? AND status = 'active'`),
+    setConnectionDeadline: db.prepare(`UPDATE whatsapp_connections SET deadline_at = ? WHERE shop_id = ? AND status = 'active'`),
+    setConnectionSetup: db.prepare(`
+      UPDATE whatsapp_connections SET flow_ids = ?, template_names = ? WHERE shop_id = ? AND status = 'active'
+    `),
+
     audit: db.prepare(`INSERT INTO audit_log (at, user_id, shop_id, action, detail) VALUES (?, ?, ?, ?, ?)`),
     auditLog: db.prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT ?`),
     shopEvent: db.prepare(`INSERT INTO shop_events (shop_id, event, at) VALUES (?, ?, ?)`),
@@ -685,6 +726,90 @@ export function openDatabase(dbPath = "data/florist.db") {
 
     deleteExpiredSessions(at = new Date()) {
       return Number(statements.deleteExpiredSessions.run(at.toISOString()).changes);
+    },
+
+    // --- Connecting WhatsApp: attempts and the set-up job's steps (see setup-job.js) ---
+
+    // idHash: hash of the one-time attempt ID given to the Connect page.
+    createAttempt({ idHash, shopId, userId = null, at = new Date() }) {
+      statements.createAttempt.run(idHash, shopId, userId, at.toISOString());
+    },
+
+    getAttempt(idHash) {
+      return statements.getAttempt.get(idHash) ?? null;
+    },
+
+    latestAttempt(shopId) {
+      return statements.latestAttempt.get(shopId) ?? null;
+    },
+
+    // Uses the attempt once, if it's unused and younger than maxAgeMinutes. status: "running" when
+    // Meta's pop-up finished, or "cancelled" / "failed". Returns the attempt, or null.
+    useAttempt(idHash, { status, wabaId = null, sessionEvent = null, at = new Date(), maxAgeMinutes = 30 }) {
+      const cutoff = new Date(at.getTime() - maxAgeMinutes * 60 * 1000).toISOString();
+      const used = Number(statements.useAttempt.run(at.toISOString(), status, wabaId, sessionEvent, idHash, cutoff).changes) > 0;
+      return used ? statements.getAttempt.get(idHash) : null;
+    },
+
+    // Ends the attempt (finished, cancelled or failed) and drops any token still held on it.
+    finishAttempt(idHash, status, { error = null, at = new Date() } = {}) {
+      statements.finishAttempt.run(status, at.toISOString(), error, idHash);
+    },
+
+    setAttemptToken(idHash, { tokenEncrypted, keyId }) {
+      statements.setAttemptToken.run(tokenEncrypted, keyId, idHash);
+    },
+
+    // Queues the job's steps in order; only the first is ready to run.
+    addSetupSteps(idHash, shopId, steps, at = new Date()) {
+      steps.forEach((step, position) =>
+        statements.addSetupStep.run(idHash, shopId, position, step, position === 0 ? at.toISOString() : null, at.toISOString())
+      );
+    },
+
+    dueStep(at = new Date()) {
+      return statements.dueStep.get(at.toISOString()) ?? null;
+    },
+
+    // Marks the step running and returns it, or null if something else already took it.
+    claimStep(id, at = new Date()) {
+      return Number(statements.claimStep.run(at.toISOString(), id).changes) > 0 ? statements.getStep.get(id) : null;
+    },
+
+    // Marks the step done and makes the next one ready.
+    completeStep(step, { requestId = null, result = null, at = new Date() } = {}) {
+      statements.completeStep.run(requestId, result === null ? null : JSON.stringify(result), at.toISOString(), step.id);
+      statements.startNextStep.run(at.toISOString(), step.attempt_id_hash, step.position + 1);
+    },
+
+    retryStep(step, { retryAt, error, requestId = null, at = new Date() }) {
+      statements.retryStep.run(retryAt.toISOString(), error, requestId, at.toISOString(), step.id);
+    },
+
+    failStep(step, { error, requestId = null, at = new Date() }) {
+      statements.failStep.run(error, requestId, at.toISOString(), step.id);
+    },
+
+    // The steps for an attempt, in order, with each result read back as an object.
+    stepsForAttempt(idHash) {
+      return statements.stepsForAttempt.all(idHash).map((s) => ({ ...s, result: s.result ? JSON.parse(s.result) : null }));
+    },
+
+    // After a restart, steps that were mid-run are run again (each step is safe to repeat).
+    recoverRunningSteps(at = new Date()) {
+      return Number(statements.recoverRunningSteps.run(at.toISOString(), at.toISOString()).changes);
+    },
+
+    connectionForWaba(wabaId) {
+      return toConnection(statements.connectionForWaba.get(wabaId));
+    },
+
+    setConnectionDeadline(shopId, deadlineAt) {
+      statements.setConnectionDeadline.run(deadlineAt?.toISOString() ?? null, shopId);
+    },
+
+    setConnectionSetup(shopId, { flowIds = {}, templateNames = {} }) {
+      statements.setConnectionSetup.run(JSON.stringify(flowIds), JSON.stringify(templateNames), shopId);
     },
 
     // --- Terms, audit log and shop events ---
