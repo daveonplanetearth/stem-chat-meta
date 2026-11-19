@@ -38,6 +38,8 @@ function settingsToRow(settings) {
   return { values, extra: JSON.stringify(extra) };
 }
 
+const normaliseEmail = (email) => String(email ?? "").trim().toLowerCase();
+
 function rowToSettings(row) {
   const settings = { shopName: row.shop_name };
   for (const { key, column, json } of SETTINGS_FIELDS) {
@@ -191,6 +193,55 @@ export function openDatabase(dbPath = "data/florist.db") {
       UPDATE whatsapp_connections SET status = 'disconnected', disconnected_at = ?, token_encrypted = NULL, key_id = NULL
       WHERE shop_id = ? AND status = 'active'
     `),
+    setShopStatus: db.prepare(`UPDATE shops SET status = ? WHERE id = ?`),
+
+    // --- People, invitations, sign-in links and sessions ---
+    createUser: db.prepare(`INSERT INTO users (shop_id, email, name, role, created_at) VALUES (?, ?, ?, ?, ?)`),
+    getUser: db.prepare(`SELECT * FROM users WHERE id = ?`),
+    userByEmail: db.prepare(`SELECT * FROM users WHERE email = ?`),
+    usersForShop: db.prepare(`SELECT * FROM users WHERE shop_id = ? ORDER BY id`),
+    setUserName: db.prepare(`UPDATE users SET name = ? WHERE id = ?`),
+    setTotp: db.prepare(`UPDATE users SET totp_secret_encrypted = ?, totp_key_id = ?, totp_enabled_at = ? WHERE id = ?`),
+    touchSignIn: db.prepare(`UPDATE users SET last_sign_in_at = ? WHERE id = ?`),
+
+    createInvite: db.prepare(
+      `INSERT INTO invites (shop_id, email, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`
+    ),
+    getInvite: db.prepare(`SELECT * FROM invites WHERE id = ?`),
+    invitesForShop: db.prepare(`SELECT * FROM invites WHERE shop_id = ? ORDER BY id DESC`),
+    revokeInvite: db.prepare(`UPDATE invites SET revoked_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`),
+    acceptInvite: db.prepare(`UPDATE invites SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`),
+
+    saveLoginToken: db.prepare(`
+      INSERT INTO login_tokens (token_hash, purpose, user_id, invite_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)
+    `),
+    findLoginToken: db.prepare(`SELECT * FROM login_tokens WHERE token_hash = ?`),
+    useLoginToken: db.prepare(
+      `UPDATE login_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`
+    ),
+    retireUserTokens: db.prepare(`UPDATE login_tokens SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL`),
+    retireInviteTokens: db.prepare(`UPDATE login_tokens SET used_at = ? WHERE invite_id = ? AND used_at IS NULL`),
+
+    createSession: db.prepare(
+      `INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`
+    ),
+    getSession: db.prepare(`SELECT * FROM sessions WHERE id_hash = ? AND expires_at > ?`),
+    touchSession: db.prepare(`UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE id_hash = ?`),
+    markSecondFactor: db.prepare(`UPDATE sessions SET second_factor_at = ? WHERE id_hash = ?`),
+    setActingShop: db.prepare(`UPDATE sessions SET acting_shop_id = ? WHERE id_hash = ?`),
+    deleteSession: db.prepare(`DELETE FROM sessions WHERE id_hash = ?`),
+    deleteUserSessions: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
+    deleteExpiredSessions: db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`),
+
+    recordAcceptance: db.prepare(
+      `INSERT OR IGNORE INTO acceptances (user_id, terms_version, accepted_at) VALUES (?, ?, ?)`
+    ),
+    hasAccepted: db.prepare(`SELECT 1 AS yes FROM acceptances WHERE user_id = ? AND terms_version = ?`),
+
+    audit: db.prepare(`INSERT INTO audit_log (at, user_id, shop_id, action, detail) VALUES (?, ?, ?, ?, ?)`),
+    auditLog: db.prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT ?`),
+    shopEvent: db.prepare(`INSERT INTO shop_events (shop_id, event, at) VALUES (?, ?, ?)`),
+    shopEvents: db.prepare(`SELECT event, at FROM shop_events WHERE shop_id = ? ORDER BY at, id`),
   };
 
   const emptyState = { awaiting: null, last_greeting_at: null, handover_until: null, handover_reason: null };
@@ -474,6 +525,154 @@ export function openDatabase(dbPath = "data/florist.db") {
     // Marks the shop's connection disconnected and deletes its token.
     disconnect(shopId, at = new Date()) {
       return Number(statements.disconnect.run(at.toISOString(), shopId).changes) > 0;
+    },
+
+    setShopStatus(shopId, status) {
+      statements.setShopStatus.run(status, shopId);
+    },
+
+    // --- People ---
+
+    // role: owner, staff or super_admin (who has no shop). Emails are matched in lower case.
+    createUser({ shopId = null, email, name = null, role, at = new Date() }) {
+      const result = statements.createUser.run(shopId, normaliseEmail(email), name, role, at.toISOString());
+      return Number(result.lastInsertRowid);
+    },
+
+    getUser(id) {
+      return statements.getUser.get(id) ?? null;
+    },
+
+    userByEmail(email) {
+      return statements.userByEmail.get(normaliseEmail(email)) ?? null;
+    },
+
+    usersForShop(shopId) {
+      return statements.usersForShop.all(shopId);
+    },
+
+    setUserName(userId, name) {
+      statements.setUserName.run(name, userId);
+    },
+
+    // secretEncrypted and keyId come from encryptToken (tokens.js); null clears it.
+    setTotp(userId, { secretEncrypted = null, keyId = null, at = new Date() } = {}) {
+      statements.setTotp.run(secretEncrypted, keyId, secretEncrypted ? at.toISOString() : null, userId);
+    },
+
+    touchSignIn(userId, at = new Date()) {
+      statements.touchSignIn.run(at.toISOString(), userId);
+    },
+
+    // --- Invitations ---
+
+    createInvite({ shopId, email, createdBy = null, expiresAt, at = new Date() }) {
+      const result = statements.createInvite.run(
+        shopId, normaliseEmail(email), createdBy, at.toISOString(), expiresAt.toISOString()
+      );
+      return Number(result.lastInsertRowid);
+    },
+
+    getInvite(id) {
+      return statements.getInvite.get(id) ?? null;
+    },
+
+    invitesForShop(shopId) {
+      return statements.invitesForShop.all(shopId);
+    },
+
+    // Revoking also cancels the invitation's links. Returns false if it was already used or revoked.
+    revokeInvite(id, at = new Date()) {
+      const changed = Number(statements.revokeInvite.run(at.toISOString(), id).changes) > 0;
+      if (changed) statements.retireInviteTokens.run(at.toISOString(), id);
+      return changed;
+    },
+
+    acceptInvite(id, at = new Date()) {
+      return Number(statements.acceptInvite.run(at.toISOString(), id).changes) > 0;
+    },
+
+    // --- Emailed links (only hashes are stored; see auth.js) ---
+
+    // A new sign-in link replaces the person's older ones; a new invitation link replaces the invitation's.
+    saveLoginToken({ tokenHash, purpose, userId = null, inviteId = null, expiresAt, at = new Date() }) {
+      const iso = at.toISOString();
+      if (purpose === "sign_in") statements.retireUserTokens.run(iso, userId, "sign_in");
+      if (purpose === "invite") statements.retireInviteTokens.run(iso, inviteId);
+      statements.saveLoginToken.run(tokenHash, purpose, userId, inviteId, iso, expiresAt.toISOString());
+    },
+
+    // Marks the link used and returns it, or null if it's unknown, used or expired. Works once, even if
+    // two requests arrive together.
+    useLoginToken(tokenHash, at = new Date()) {
+      const used = Number(statements.useLoginToken.run(at.toISOString(), tokenHash, at.toISOString()).changes) > 0;
+      return used ? statements.findLoginToken.get(tokenHash) : null;
+    },
+
+    // --- Sessions (only hashes of session IDs are stored; see auth.js) ---
+
+    createSession({ idHash, userId, expiresAt, at = new Date() }) {
+      statements.createSession.run(idHash, userId, at.toISOString(), expiresAt.toISOString(), at.toISOString());
+    },
+
+    // The session, if it exists and hasn't expired, with its user as `user`.
+    getSession(idHash, at = new Date()) {
+      const session = statements.getSession.get(idHash, at.toISOString());
+      if (!session) return null;
+      return { ...session, user: statements.getUser.get(session.user_id) };
+    },
+
+    touchSession(idHash, expiresAt, at = new Date()) {
+      statements.touchSession.run(expiresAt.toISOString(), at.toISOString(), idHash);
+    },
+
+    markSecondFactor(idHash, at = new Date()) {
+      statements.markSecondFactor.run(at.toISOString(), idHash);
+    },
+
+    setActingShop(idHash, shopId) {
+      statements.setActingShop.run(shopId, idHash);
+    },
+
+    deleteSession(idHash) {
+      statements.deleteSession.run(idHash);
+    },
+
+    // "Sign out everywhere", and when someone's access is removed.
+    deleteUserSessions(userId) {
+      return Number(statements.deleteUserSessions.run(userId).changes);
+    },
+
+    deleteExpiredSessions(at = new Date()) {
+      return Number(statements.deleteExpiredSessions.run(at.toISOString()).changes);
+    },
+
+    // --- Terms, audit log and shop events ---
+
+    recordAcceptance(userId, termsVersion, at = new Date()) {
+      statements.recordAcceptance.run(userId, termsVersion, at.toISOString());
+    },
+
+    hasAccepted(userId, termsVersion) {
+      return Boolean(statements.hasAccepted.get(userId, termsVersion));
+    },
+
+    // detail: IDs and short codes only, never message text, names or phone numbers.
+    audit({ userId = null, shopId = null, action, detail = null, at = new Date() }) {
+      statements.audit.run(at.toISOString(), userId, shopId, action, detail);
+    },
+
+    auditLog(limit = 100) {
+      return statements.auditLog.all(limit);
+    },
+
+    // event: e.g. invite_accepted, connect_started, connect_finished, first_test_message, first_auto_reply, went_live.
+    shopEvent(shopId, event, at = new Date()) {
+      statements.shopEvent.run(shopId, event, at.toISOString());
+    },
+
+    shopEvents(shopId) {
+      return statements.shopEvents.all(shopId);
     },
 
     close() {

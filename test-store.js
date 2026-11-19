@@ -150,4 +150,96 @@ test("connections: one active per shop, found by phone number ID, token removed 
   database.close();
 });
 
+const t = (iso) => new Date(`2026-11-19T${iso}Z`);
+
+test("people: emails are matched in lower case and can only be used once", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Petal & Stem" });
+  const id = database.createUser({ shopId, email: " Sally@Example.co.uk ", role: "owner" });
+  assert.equal(database.userByEmail("sally@example.CO.UK").id, id);
+  assert.throws(() => database.createUser({ shopId, email: "sally@example.co.uk", role: "staff" }), /UNIQUE/);
+  const admin = database.createUser({ email: "david@example.com", role: "super_admin" });
+  assert.equal(database.getUser(admin).shop_id, null);
+  assert.throws(() => database.createUser({ email: "x@example.com", role: "boss" }), /CHECK/);
+  database.close();
+});
+
+test("sign-in links work once, expire, and a new one replaces the old", () => {
+  const database = openDatabase(":memory:");
+  const userId = database.createUser({ email: "david@example.com", role: "super_admin" });
+  database.saveLoginToken({ tokenHash: "h1", purpose: "sign_in", userId, expiresAt: t("10:15:00"), at: t("10:00:00") });
+  database.saveLoginToken({ tokenHash: "h2", purpose: "sign_in", userId, expiresAt: t("10:20:00"), at: t("10:05:00") });
+  assert.equal(database.useLoginToken("h1", t("10:06:00")), null);
+  assert.equal(database.useLoginToken("h2", t("10:06:00")).user_id, userId);
+  assert.equal(database.useLoginToken("h2", t("10:07:00")), null);
+  database.saveLoginToken({ tokenHash: "h3", purpose: "sign_in", userId, expiresAt: t("10:15:00"), at: t("10:00:00") });
+  assert.equal(database.useLoginToken("h3", t("10:15:00")), null);
+  assert.equal(database.useLoginToken("nope", t("10:00:00")), null);
+  database.close();
+});
+
+test("invitations: revoking cancels the link, and an invitation is accepted once", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Boulevard" });
+  const inviteId = database.createInvite({ shopId, email: "Sally@Example.co.uk", expiresAt: t("23:00:00"), at: t("10:00:00") });
+  assert.equal(database.getInvite(inviteId).email, "sally@example.co.uk");
+  database.saveLoginToken({ tokenHash: "inv1", purpose: "invite", inviteId, expiresAt: t("23:00:00"), at: t("10:00:00") });
+  assert.equal(database.revokeInvite(inviteId, t("11:00:00")), true);
+  assert.equal(database.useLoginToken("inv1", t("11:30:00")), null);
+  assert.equal(database.acceptInvite(inviteId), false);
+
+  const second = database.createInvite({ shopId, email: "sally@example.co.uk", expiresAt: t("23:00:00") });
+  assert.equal(database.acceptInvite(second), true);
+  assert.equal(database.acceptInvite(second), false);
+  assert.equal(database.revokeInvite(second), false);
+  assert.equal(database.invitesForShop(shopId).length, 2);
+  database.close();
+});
+
+test("sessions expire, slide forward, and can all be ended for one person", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Petal & Stem" });
+  const sally = database.createUser({ shopId, email: "sally@example.co.uk", role: "owner" });
+  const david = database.createUser({ email: "david@example.com", role: "super_admin" });
+  database.createSession({ idHash: "s1", userId: sally, expiresAt: t("12:00:00"), at: t("10:00:00") });
+  database.createSession({ idHash: "s2", userId: sally, expiresAt: t("12:00:00"), at: t("10:00:00") });
+  database.createSession({ idHash: "s3", userId: david, expiresAt: t("12:00:00"), at: t("10:00:00") });
+
+  assert.equal(database.getSession("s1", t("11:00:00")).user.email, "sally@example.co.uk");
+  assert.equal(database.getSession("s1", t("12:00:00")), null);
+  database.touchSession("s1", t("14:00:00"), t("11:59:00"));
+  assert.ok(database.getSession("s1", t("13:00:00")));
+
+  database.markSecondFactor("s3", t("10:01:00"));
+  database.setActingShop("s3", shopId);
+  const s3 = database.getSession("s3", t("10:02:00"));
+  assert.deepEqual([Boolean(s3.second_factor_at), s3.acting_shop_id], [true, shopId]);
+
+  assert.equal(database.deleteUserSessions(sally), 2);
+  assert.equal(database.getSession("s2", t("10:30:00")), null);
+  assert.ok(database.getSession("s3", t("10:30:00")));
+  assert.equal(database.deleteExpiredSessions(t("12:00:00")), 1);
+  database.close();
+});
+
+test("terms acceptances, the audit log and shop events are recorded", () => {
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Petal & Stem" });
+  const sally = database.createUser({ shopId, email: "sally@example.co.uk", role: "owner" });
+  assert.equal(database.hasAccepted(sally, "2026-11"), false);
+  database.recordAcceptance(sally, "2026-11");
+  database.recordAcceptance(sally, "2026-11");
+  assert.equal(database.hasAccepted(sally, "2026-11"), true);
+  assert.equal(database.hasAccepted(sally, "2027-01"), false);
+
+  database.audit({ userId: sally, shopId, action: "invite_accepted", detail: "invite 1" });
+  assert.equal(database.auditLog()[0].action, "invite_accepted");
+  database.shopEvent(shopId, "invite_accepted", t("10:00:00"));
+  database.shopEvent(shopId, "connect_started", t("10:05:00"));
+  assert.deepEqual(database.shopEvents(shopId).map((e) => e.event), ["invite_accepted", "connect_started"]);
+  database.setShopStatus(shopId, "signed_up");
+  assert.equal(database.getShop(shopId).status, "signed_up");
+  database.close();
+});
+
 console.log(`\n${passed} tests passed`);

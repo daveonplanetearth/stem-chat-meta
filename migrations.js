@@ -158,6 +158,91 @@ export const MIGRATIONS = [
       }
     },
   },
+  {
+    version: 3,
+    name: "Sign-in",
+    // People who sign in (shop owners and the super-admin), invitations, emailed sign-in links,
+    // sessions, terms acceptances, and logs of who did what and how far each shop has got.
+    up(db) {
+      db.exec(`
+        -- shop_id is empty for the super-admin. Emails are stored in lower case.
+        -- The authenticator-app secret is encrypted like shop tokens (see tokens.js).
+        CREATE TABLE users (
+          id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id                INTEGER REFERENCES shops (id),
+          email                  TEXT NOT NULL UNIQUE,
+          name                   TEXT,
+          role                   TEXT NOT NULL CHECK (role IN ('owner', 'staff', 'super_admin')),
+          totp_secret_encrypted  TEXT,
+          totp_key_id            TEXT,
+          totp_enabled_at        TEXT,
+          created_at             TEXT NOT NULL,
+          last_sign_in_at        TEXT
+        );
+
+        CREATE TABLE invites (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id      INTEGER NOT NULL REFERENCES shops (id),
+          email        TEXT NOT NULL,
+          created_by   INTEGER REFERENCES users (id),
+          created_at   TEXT NOT NULL,
+          expires_at   TEXT NOT NULL,
+          revoked_at   TEXT,
+          accepted_at  TEXT
+        );
+
+        -- Emailed links. Only a hash of each token is kept; each works once, until it expires.
+        CREATE TABLE login_tokens (
+          token_hash  TEXT PRIMARY KEY,
+          purpose     TEXT NOT NULL CHECK (purpose IN ('sign_in', 'invite')),
+          user_id     INTEGER REFERENCES users (id),
+          invite_id   INTEGER REFERENCES invites (id),
+          created_at  TEXT NOT NULL,
+          expires_at  TEXT NOT NULL,
+          used_at     TEXT
+        );
+
+        -- Only a hash of each session ID is kept. second_factor_at: when the authenticator code was
+        -- checked this session. acting_shop_id: the shop the super-admin has opened.
+        CREATE TABLE sessions (
+          id_hash           TEXT PRIMARY KEY,
+          user_id           INTEGER NOT NULL REFERENCES users (id),
+          created_at        TEXT NOT NULL,
+          expires_at        TEXT NOT NULL,
+          last_seen_at      TEXT NOT NULL,
+          second_factor_at  TEXT,
+          acting_shop_id    INTEGER REFERENCES shops (id)
+        );
+        CREATE INDEX sessions_by_user ON sessions (user_id);
+
+        CREATE TABLE acceptances (
+          user_id        INTEGER NOT NULL REFERENCES users (id),
+          terms_version  TEXT NOT NULL,
+          accepted_at    TEXT NOT NULL,
+          PRIMARY KEY (user_id, terms_version)
+        );
+
+        -- Super-admin actions, invitations, sign-ins to shops, connects and disconnects. IDs only.
+        CREATE TABLE audit_log (
+          id       INTEGER PRIMARY KEY AUTOINCREMENT,
+          at       TEXT NOT NULL,
+          user_id  INTEGER REFERENCES users (id),
+          shop_id  INTEGER REFERENCES shops (id),
+          action   TEXT NOT NULL,
+          detail   TEXT
+        );
+
+        -- How far each shop has got, for the success measures (invite accepted, connected, live...).
+        CREATE TABLE shop_events (
+          id       INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id  INTEGER NOT NULL REFERENCES shops (id),
+          event    TEXT NOT NULL,
+          at       TEXT NOT NULL
+        );
+        CREATE INDEX shop_events_by_shop ON shop_events (shop_id, at);
+      `);
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.
