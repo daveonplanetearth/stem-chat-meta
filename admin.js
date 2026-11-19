@@ -1,9 +1,9 @@
-// Stem Chat, the mock Admin Console at /admin: what a florist would see in their website's admin area.
-// - Log in with ADMIN_PASSWORD
+// Stem Chat, the Admin Console at /admin: what a florist sees for their shop.
+// - People sign in with their own account (account.js); the old shared ADMIN_PASSWORD is being retired
 // - Switch WhatsApp automation on or off
 // - See the last 30 days: enquiries, ones caught while closed, reply times
 // - See recent enquiries
-// - Edit the shop's name, address, reply time and opening hours (saved to settings.json)
+// - Edit the shop's name, address, reply time and opening hours
 
 import crypto from "node:crypto";
 import { TYPE_LABELS, shortSummary } from "./flows.js";
@@ -147,7 +147,7 @@ export function renderLogin({ error, configured = true } = {}) {
   );
 }
 
-export function renderDashboard({ settings, summary, status, errors = [], notice = null, formValues = null }) {
+export function renderDashboard({ settings, summary, status, errors = [], notice = null, formValues = null, account = null }) {
   const s = formValues ?? settings;
   const next = nextOpening(settings);
   const shopNow = status.shopOpen ? "Open now" : `Closed${next ? `, opens ${next.when} at ${next.time}` : ""}`;
@@ -199,7 +199,7 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
 
   return page(
     `${settings.shopName} – ${PRODUCT}`,
-    `${adminHeader({ shopName: settings.shopName, active: "dashboard", waiting: status.waiting ?? 0 })}
+    `${adminHeader({ shopName: settings.shopName, active: "dashboard", waiting: status.waiting ?? 0, account })}
     <main class="wrap">
       <p class="eyebrow">${esc(settings.shopName)}</p>
       <h1>Your WhatsApp, in full bloom</h1>
@@ -312,13 +312,16 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     res.end();
   };
 
-  if (!password) {
+  // People signed in with their own account (account.js) have already been checked by the server.
+  // Everyone else uses the old shared password, which is being retired.
+  const signedIn = Boolean(ctx.account);
+  if (!signedIn && !password) {
     send(503, renderLogin({ configured: false }));
     return true;
   }
 
   // Log in and out.
-  if (url.pathname === "/admin/login") {
+  if (!signedIn && url.pathname === "/admin/login") {
     if (req.method === "POST") {
       const form = new URLSearchParams((await readBody(req)).toString("utf8"));
       if (samePassword(form.get("password") ?? "", password)) {
@@ -334,7 +337,7 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     return true;
   }
 
-  if (!verifySession(readCookie(req, COOKIE), password, secret)) {
+  if (!signedIn && !verifySession(readCookie(req, COOKIE), password, secret)) {
     if (url.pathname.startsWith("/admin/api/") || url.pathname.startsWith("/admin/media/")) {
       res.writeHead(401, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify({ error: "logged_out" }));
@@ -377,6 +380,7 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
           templates: ctx.templates,
           waiting: waitingCount(ctx.store),
         },
+        account: ctx.account ?? null,
         ...extra,
       })
     );

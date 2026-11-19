@@ -71,8 +71,9 @@ export function verifyTotp(secret, code, { now = new Date(), lastUsedStep = null
   return null;
 }
 
-// The link that adds the account to an authenticator app when tapped on a phone.
+// The link that adds the account to an authenticator app (shown as a QR code, or tapped on a phone).
+// SHA-1, 6 digits and 30 seconds are the defaults, so they're left out to keep the QR code small.
 export function otpauthUrl(secret, account, issuer = "Stem Chat") {
   const label = encodeURIComponent(`${issuer}:${account}`);
-  return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+  return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}`;
 }

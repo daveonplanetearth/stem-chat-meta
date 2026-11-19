@@ -115,6 +115,21 @@ export const STYLE = `
   .login .brand .name { font-size:30px; }
   .login .sprig { position:absolute; right:-10px; top:8px; width:104px; height:104px; opacity:0.55; pointer-events:none; }
   .login button { width:100%; }
+  input[type=email] { font:inherit; width:100%; padding:9px 12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); min-height:44px; }
+  .viewing-as { background:var(--warn-bg); color:var(--warn); font-size:14px; }
+  .viewing-as .wrap { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding-top:8px; padding-bottom:8px; }
+  .viewing-as form { margin:0; }
+  .qr { display:flex; justify-content:center; margin:12px 0; }
+  .qr svg { max-width:100%; height:auto; border-radius:8px; }
+  .setup-fallback { margin:8px 0 4px; font-size:14px; }
+  .setup-fallback summary { cursor:pointer; color:var(--muted); }
+  .code-input { font-size:24px; letter-spacing:6px; text-align:center; }
+  .setup-key { font-family:ui-monospace,monospace; font-size:18px; letter-spacing:2px; word-break:break-all; background:var(--bg); padding:10px 12px; border-radius:12px; }
+  table.shops { width:100%; border-collapse:collapse; font-size:14px; }
+  table.shops th, table.shops td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  table.shops form { display:inline; margin:0; }
+  .terms { display:flex; gap:10px; align-items:flex-start; margin-top:14px; }
+  .terms label { margin:0; font-weight:400; }
   footer.foot { text-align:center; color:var(--muted); font-size:13px; padding:28px 16px 36px; }
   footer.foot .logo { width:18px; height:18px; vertical-align:-4px; margin-right:4px; }
   @media (max-width:560px) {
@@ -167,15 +182,26 @@ export function footer() {
 }
 
 // The top bar shared by the dashboard and the inbox.
-export function adminHeader({ shopName, active, waiting = 0 }) {
+// account: { superAdmin, viewingAs } for people signed in with their own account (see account.js),
+// or null for the old shared password, which is being retired.
+export function adminHeader({ shopName, active, waiting = 0, account = null }) {
   const current = (name) => (active === name ? ' aria-current="page"' : "");
   const badge = waiting > 0 ? ` <span class="count" id="nav-count">${waiting}</span>` : ` <span class="count" id="nav-count" hidden></span>`;
+  const signOut = account
+    ? `<form method="post" action="/logout" style="margin:0"><button class="secondary" type="submit">Sign out</button></form>`
+    : `<form method="post" action="/admin/logout" style="margin:0"><button class="secondary" type="submit">Log out</button></form>`;
+  const banner = account?.viewingAs
+    ? `<div class="viewing-as"><div class="wrap">You're viewing <strong>${esc(shopName)}</strong> as the ${PRODUCT} super-admin. This is recorded.
+        <form method="post" action="/super/close"><button class="secondary" type="submit">Close shop</button></form></div></div>`
+    : "";
   return `<header class="top"><div class="wrap">
     ${brand(shopName)}
     <nav class="tabs" aria-label="${PRODUCT}">
       <a href="/admin"${current("dashboard")}>Dashboard</a>
       <a href="/admin/inbox"${current("inbox")}>Inbox${badge}</a>
-      <form method="post" action="/admin/logout" style="margin:0"><button class="secondary" type="submit">Log out</button></form>
+      ${account?.superAdmin ? `<a href="/super">All shops</a>` : ""}
+      ${account ? `<a href="/account"${current("account")}>Account</a>` : ""}
+      ${signOut}
     </nav>
-  </div></header>`;
+  </div></header>${banner}`;
 }

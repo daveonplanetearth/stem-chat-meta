@@ -35,7 +35,8 @@ export function createRateLimiter({ limit, windowMs, now }) {
 
 // publicUrl: where the app is reached, for links in emails. superAdminEmail: SUPER_ADMIN_EMAIL.
 // termsVersion: TERMS_VERSION; invitations can't be sent until it's set.
-export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEmail = "", termsVersion = "", now = () => new Date() }) {
+// newShopSettings(name): the settings an invited shop starts with (see shop-defaults.js).
+export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEmail = "", termsVersion = "", newShopSettings = null, now = () => new Date() }) {
   const base = String(publicUrl).replace(/\/+$/, "");
   const adminEmail = normalise(superAdminEmail);
   const linkLimitPerEmail = createRateLimiter({ limit: 5, windowMs: HOUR, now });
@@ -134,6 +135,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
       database.audit({ userId: createdBy, shopId, action: "invite_created", detail: `invite ${inviteId}`, at: now() });
       return { shopId, inviteId };
     });
+    if (newShopSettings) database.forShop(shopId).saveSettings(newShopSettings(name), now());
     const emailed = await sendInviteEmail(database.getInvite(inviteId));
     return { shopId, inviteId, emailed };
   }

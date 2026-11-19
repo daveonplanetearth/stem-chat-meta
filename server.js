@@ -2,18 +2,23 @@
 // - GET  /webhook  answers Meta's verification check
 // - POST /webhook  receives messages from customers and the florist, replies, relays and saves everything
 // - GET  /shop     the Fleurs front page with a "Chat with us" WhatsApp button
-// - GET  /admin    the mock Admin Console (password: ADMIN_PASSWORD), including the inbox at /admin/inbox
+// - GET  /admin    the Admin Console for the signed-in shop, including the inbox at /admin/inbox
+// - GET  /login    sign in with an emailed link; /invite, /account and the super-admin's /super (account.js)
 // - GET  /health   for hosting platforms to check the service is up
 // The webhook is handled in webhook.js. The decisions are made in conversation.js (customers),
 // florist.js (the florist) and scheduler.js (timed alerts).
 
 import http from "node:http";
 import path from "node:path";
+import { SESSION_COOKIE, handleAccount, readCookie, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
+import { createAuth } from "./auth.js";
 import { importDemoShop } from "./demo-import.js";
+import { emailSenderFromEnv } from "./email.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
+import { newShopSettings } from "./shop-defaults.js";
 import { shopPage } from "./shop-page.js";
 import { openDatabase } from "./store.js";
 import { parseTokenKeys } from "./tokens.js";
@@ -36,6 +41,9 @@ const {
   ADMIN_PASSWORD = "",
   SETTINGS_PATH = "settings.json",
   PUBLIC_URL = "",
+  SUPER_ADMIN_EMAIL = "",
+  TERMS_VERSION = "",
+  NODE_ENV = "",
 } = process.env;
 
 for (const [name, value] of Object.entries({ VERIFY_TOKEN, APP_SECRET })) {
@@ -50,6 +58,15 @@ const DAY = 24 * 60 * 60 * 1000;
 let keys = null;
 try {
   keys = TOKEN_KEYS ? parseTokenKeys(TOKEN_KEYS) : null;
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+
+// Sign-in emails go through Azure Communication Services (printed to the log in local development).
+let sendEmail;
+try {
+  sendEmail = emailSenderFromEnv(process.env);
 } catch (err) {
   console.error(err.message);
   process.exit(1);
@@ -98,8 +115,26 @@ if (!keys && database.listShops().some((s) => database.activeConnection(s.id)?.t
   process.exit(1);
 }
 
-// The Admin Console, inbox and /shop page show the first shop until shops sign in for themselves (M2).
+// The /shop page shows the first shop (the demo).
 const demo = shop(shopId);
+
+// Sign-in for shop owners and the super-admin (SUPER_ADMIN_EMAIL). See auth.js and account.js.
+const auth = createAuth({
+  database,
+  sendEmail,
+  keys,
+  publicUrl: PUBLIC_URL || `http://localhost:${PORT}`,
+  superAdminEmail: SUPER_ADMIN_EMAIL,
+  termsVersion: TERMS_VERSION,
+  newShopSettings,
+});
+if (!SUPER_ADMIN_EMAIL) console.warn("SUPER_ADMIN_EMAIL isn't set, so nobody can sign in as the super-admin");
+setInterval(() => database.deleteExpiredSessions(), DAY).unref();
+
+// Behind a host's proxy, requests arrive over HTTPS even though the server sees plain HTTP.
+const isSecure = (req) => req.headers["x-forwarded-proto"] === "https" || NODE_ENV === "production";
+const clientIp = (req) =>
+  req.headers["fly-client-ip"] || String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || req.socket.remoteAddress || "";
 
 // Delete old messages on start-up and once a day.
 function cleanUpOldMessages() {
@@ -144,12 +179,41 @@ const server = http.createServer(async (req, res) => {
     return res.end(shopPage(demo.getSettings(), demo.shopNumber));
   }
 
+  // Forms are only accepted from our own pages (Meta's webhook is checked by its signature instead).
+  if (req.method === "POST" && url.pathname !== "/webhook") {
+    const origin = req.headers.origin;
+    if (origin && (origin === "null" || new URL(origin).host !== req.headers.host)) {
+      console.warn(`Refused a form sent from another site (origin ${origin}, host ${req.headers.host})`);
+      return send(res, 403, "Forbidden");
+    }
+  }
+
   try {
-    const handled = await handleAdmin({ req, res, url, readBody, ctx: adminContext });
-    if (handled) return;
+    if (await handleAccount({ req, res, url, readBody, ctx: { auth, database, secure: isSecure, clientIp } })) return;
+
+    if (url.pathname.startsWith("/admin")) {
+      // Signed in with an account: the console and inbox for that person's shop (or the one the
+      // super-admin has opened). The old shared password still works for the first shop until it's retired.
+      if (readCookie(req, SESSION_COOKIE) || !ADMIN_PASSWORD) {
+        const signedIn = requireAccount({ req, res, url, auth, secure: isSecure(req) });
+        if (!signedIn) return;
+        const id = auth.shopForSession(signedIn.session);
+        if (!id) {
+          res.writeHead(303, { Location: "/super", "Cache-Control": "no-store" });
+          return res.end();
+        }
+        const superAdmin = signedIn.session.user.role === "super_admin";
+        const ctx = { ...adminContextFor(id), account: { superAdmin, viewingAs: superAdmin } };
+        await handleAdmin({ req, res, url, readBody, ctx });
+        return;
+      }
+      await handleAdmin({ req, res, url, readBody, ctx: { ...adminContextFor(demo.shopId), password: ADMIN_PASSWORD } });
+      return;
+    }
   } catch (err) {
-    console.error("Admin Console error:", err);
-    return send(res, 500, "Something went wrong");
+    console.error("Error handling a page:", err);
+    if (!res.headersSent) return send(res, 500, "Something went wrong");
+    return res.end();
   }
 
   if (await handleWebhook({ req, res, url, readBody, ctx: webhookContext })) return;
@@ -167,25 +231,29 @@ const webhookContext = {
   },
 };
 
-const adminContext = {
-  store: demo.store,
-  password: ADMIN_PASSWORD,
-  secret: APP_SECRET,
-  floristId: demo.floristId,
-  shopNumber: demo.shopNumber ? `+${demo.shopNumber}` : "",
-  forms: demo.flowIds.wedding || demo.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
-  templates: Boolean(demo.templateNames.floristAlert || demo.templateNames.customerFollowUp),
-  getSettings: demo.getSettings,
-  saveSettings: demo.saveSettings,
-  isEnabled: demo.isEnabled,
-  setEnabled: demo.setEnabled,
-  // For the inbox
-  followUpTemplate: demo.templateNames.customerFollowUp ?? null,
-  templateLanguage: TEMPLATE_LANGUAGE,
-  sendToCustomer: (waId, reply) => demo.sendOutgoing({ ...reply, to: waId }),
-  uploadMedia: demo.uploadMedia,
-  fetchMedia: demo.fetchMedia,
-};
+// What the Admin Console and inbox need for one shop.
+function adminContextFor(id) {
+  const s = shop(id);
+  return {
+    store: s.store,
+    password: "",
+    secret: APP_SECRET,
+    floristId: s.floristId,
+    shopNumber: s.shopNumber ? `+${s.shopNumber}` : "",
+    forms: s.flowIds.wedding || s.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
+    templates: Boolean(s.templateNames.floristAlert || s.templateNames.customerFollowUp),
+    getSettings: s.getSettings,
+    saveSettings: s.saveSettings,
+    isEnabled: s.isEnabled,
+    setEnabled: s.setEnabled,
+    // For the inbox
+    followUpTemplate: s.templateNames.customerFollowUp ?? null,
+    templateLanguage: TEMPLATE_LANGUAGE,
+    sendToCustomer: (waId, reply) => s.sendOutgoing({ ...reply, to: waId }),
+    uploadMedia: s.uploadMedia,
+    fetchMedia: s.fetchMedia,
+  };
+}
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "text/plain" });
@@ -204,11 +272,8 @@ function readBody(req) {
 server.listen(Number(PORT), () => {
   console.log(`Listening on http://localhost:${PORT}`);
   console.log(`Demo shop page: http://localhost:${PORT}/shop`);
-  console.log(
-    ADMIN_PASSWORD
-      ? `Admin Console: http://localhost:${PORT}/admin  ·  Inbox: http://localhost:${PORT}/admin/inbox`
-      : "Admin Console: set ADMIN_PASSWORD in .env to use it"
-  );
+  console.log(`Sign in: http://localhost:${PORT}/login${SUPER_ADMIN_EMAIL ? ` (super-admin: ${SUPER_ADMIN_EMAIL})` : ""}`);
+  if (ADMIN_PASSWORD) console.log(`Old shared-password login, for the first shop until it's retired: http://localhost:${PORT}/admin/login`);
   for (const { id, name } of database.listShops()) {
     const s = shop(id);
     console.log(

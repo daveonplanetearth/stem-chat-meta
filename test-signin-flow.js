@@ -1,0 +1,119 @@
+// End-to-end test of sign-in, run against the real server: the super-admin signs in with an emailed
+// link and sets up an authenticator, invites a florist, the florist accepts and gets their console,
+// the super-admin opens a shop, and the protections hold. Emails are read from the server log
+// (local development mode), so nothing is sent. Uses a temporary database. Run: npm test
+
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { stepAt, totpCode } from "./totp.js";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stemchat-signin-"));
+const PORT = 40000 + Math.floor(Math.random() * 10000);
+const BASE = `http://localhost:${PORT}`;
+const env = {
+  PATH: process.env.PATH, PORT: String(PORT), VERIFY_TOKEN: "vt", APP_SECRET: "sec",
+  TOKEN_KEYS: `k1:${crypto.randomBytes(32).toString("base64")}`, DB_PATH: `${dir}/t.db`, SETTINGS_PATH: `${dir}/none.json`,
+  PHONE_NUMBER_ID: "demo-pn", ACCESS_TOKEN: "fake", WABA_ID: "fake-waba", ADMIN_PASSWORD: "pw",
+  SUPER_ADMIN_EMAIL: "david@example.com", TERMS_VERSION: "draft-1",
+};
+const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "server.js"], { cwd: path.dirname(new URL(import.meta.url).pathname), env });
+let log = "";
+server.stdout.on("data", (d) => (log += d));
+server.stderr.on("data", (d) => (log += d));
+for (let i = 0; i < 40 && !log.includes("Listening"); i++) await new Promise((r) => setTimeout(r, 150));
+
+const lastLink = (path) => [...log.matchAll(new RegExp(`${BASE}${path}\\?token=([\\w-]+)`, "g"))].at(-1)?.[1];
+async function go(method, path, { cookie, form, headers = {} } = {}) {
+  const res = await fetch(BASE + path, {
+    method, redirect: "manual",
+    headers: { ...(cookie ? { cookie } : {}), ...(form ? { "content-type": "application/x-www-form-urlencoded", origin: BASE } : {}), ...headers },
+    body: form ? new URLSearchParams(form).toString() : undefined,
+  });
+  const setCookie = res.headers.get("set-cookie");
+  return { status: res.status, location: res.headers.get("location"), cookie: setCookie?.split(";")[0], body: await res.text() };
+}
+const results = [];
+const check = (name, ok, extra = "") => results.push(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `  (${extra})`}`);
+
+try {
+  // With Referrer-Policy: no-referrer, browsers send "Origin: null" on the page's forms, which the
+  // server refuses. This script sets Origin itself, so check the policy directly.
+  const loginPage = await fetch(`${BASE}/login`);
+  check("sign-in pages let the browser send its origin with forms", loginPage.headers.get("referrer-policy") === "same-origin", loginPage.headers.get("referrer-policy"));
+
+  // David signs in.
+  let r = await go("POST", "/login", { form: { email: "David@Example.com" } });
+  check("sign-in request shows 'check your email'", r.status === 200 && r.body.includes("Check your email"), r.status);
+  const t1 = lastLink("/login/verify");
+  check("link printed to the log in development", Boolean(t1));
+  r = await go("GET", `/login/verify?token=${t1}`);
+  const r2 = await go("GET", `/login/verify?token=${t1}`);
+  check("opening the link twice doesn't use it", r.status === 200 && r2.status === 200 && r.body.includes("Sign in"), `${r.status}/${r2.status}`);
+  r = await go("POST", "/login/verify", { form: { token: t1 } });
+  const david = r.cookie;
+  check("pressing Sign in signs in and goes to /super", r.status === 303 && r.location === "/super" && /^sc_session=/.test(david), `${r.status} ${r.location}`);
+  r = await go("POST", "/login/verify", { form: { token: t1 } });
+  check("the link can't be used again", r.status === 410, r.status);
+
+  r = await go("GET", "/super", { cookie: david });
+  check("super-admin is sent to set up an authenticator", r.status === 303 && r.location === "/account/authenticator", `${r.status} ${r.location}`);
+  r = await go("GET", "/account/authenticator", { cookie: david });
+  const key = r.body.match(/class="setup-key">([A-Z2-7 ]+)</)?.[1].replace(/ /g, "");
+  check("set-up page shows a QR code, with the key and link as a fallback", Boolean(key) && r.body.includes("otpauth://totp/") && /<div class="qr"><svg /.test(r.body), r.status);
+  r = await go("POST", "/account/authenticator", { cookie: david, form: { code: totpCode(key, stepAt(new Date())) } });
+  check("the first code turns it on", r.status === 303 && r.location === "/super", `${r.status} ${r.location}`);
+  r = await go("GET", "/super", { cookie: david });
+  check("All shops page opens", r.status === 200 && r.body.includes("All shops") && r.body.includes("Invite a florist"), r.status);
+
+  // David invites Sally.
+  r = await go("POST", "/super/invite", { cookie: david, form: { shopName: "Boulevard Florists", email: "sally@example.co.uk" } });
+  check("invitation sent", r.status === 303 && r.location === "/super?notice=invited", `${r.status} ${r.location}`);
+  const inv = lastLink("/invite");
+  r = await go("GET", `/invite?token=${inv}`);
+  check("invitation page names the shop", r.status === 200 && r.body.includes("Boulevard Florists"), r.status);
+  r = await go("POST", "/invite", { form: { token: inv, name: "Sally" } });
+  check("accepting without ticking the terms is refused", r.status === 400 && r.body.includes("tick the box"), r.status);
+  r = await go("POST", "/invite", { form: { token: inv, name: "Sally", accept: "yes" } });
+  const sally = r.cookie;
+  check("accepting signs Sally in and opens her console", r.status === 303 && r.location === "/admin?notice=welcome" && Boolean(sally), `${r.status} ${r.location}`);
+  r = await go("GET", "/admin", { cookie: sally });
+  check("Sally's console shows Boulevard Florists", r.status === 200 && r.body.includes("Boulevard Florists") && !r.body.includes("This is recorded"), r.status);
+  r = await go("GET", "/admin/api/conversations", { cookie: sally, headers: { "x-requested-with": "inbox" } });
+  check("Sally's inbox data loads", r.status === 200 && r.body.startsWith("{"), r.status);
+  r = await go("GET", "/super", { cookie: sally });
+  check("an owner can't open /super", r.status === 403, r.status);
+
+  // David opens the demo shop.
+  r = await go("POST", "/super/shops/1/open", { cookie: david, form: {} });
+  check("David opens shop 1", r.status === 303 && r.location === "/admin", `${r.status} ${r.location}`);
+  r = await go("GET", "/admin", { cookie: david });
+  check("the console shows the super-admin banner", r.status === 200 && r.body.includes("viewing-as") && r.body.includes("This is recorded"), r.status);
+  r = await go("GET", "/super", { cookie: david });
+  check("the opening is in Recent activity", r.body.includes("opened_shop"), "");
+
+  // Protections and the old password.
+  r = await go("POST", "/login", { form: { email: "x@example.com" }, headers: { origin: "https://evil.example" } });
+  check("a form posted from another site is refused", r.status === 403, r.status);
+  r = await go("GET", "/admin");
+  check("no session + ADMIN_PASSWORD set: old login still works", r.status === 303 && r.location === "/admin/login", `${r.status} ${r.location}`);
+  r = await go("GET", "/admin/api/conversations", { cookie: "sc_session=made-up", headers: { "x-requested-with": "inbox" } });
+  check("a bad session gets 401 from the inbox API", r.status === 401, r.status);
+
+  // Signing out.
+  r = await go("POST", "/logout", { cookie: sally, form: {} });
+  check("signing out clears the cookie", r.status === 303 && r.cookie === "sc_session=", `${r.status} ${r.cookie}`);
+  r = await go("GET", "/admin", { cookie: sally });
+  check("the old session no longer works", r.status === 303 && r.location === "/login", `${r.status} ${r.location}`);
+} finally {
+  server.kill();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+const failed = results.filter((l) => l.startsWith("FAIL"));
+for (const line of results) console.log(line.replace(/^PASS  /, "ok - ").replace(/^FAIL  /, "not ok - "));
+const errors = log.split("\n").filter((l) => /Error/.test(l));
+if (errors.length) console.log("Server errors:\n" + errors.join("\n"));
+if (failed.length || errors.length) process.exit(1);
+console.log(`\n${results.length} tests passed`);

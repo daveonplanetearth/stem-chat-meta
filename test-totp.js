@@ -53,7 +53,7 @@ test("the setup link names Stem Chat and the account", () => {
   const url = otpauthUrl("JBSWY3DPEHPK3PXP", "david@example.com");
   assert.equal(
     url,
-    "otpauth://totp/Stem%20Chat%3Adavid%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Stem%20Chat&algorithm=SHA1&digits=6&period=30"
+    "otpauth://totp/Stem%20Chat%3Adavid%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Stem%20Chat"
   );
 });
 

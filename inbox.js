@@ -182,7 +182,7 @@ const INBOX_STYLE = `
   }
 `;
 
-export function renderInboxPage({ settings, waiting, followUp, selected }) {
+export function renderInboxPage({ settings, waiting, followUp, selected, account = null }) {
   // Settings for the page's script. "<" is escaped so the JSON can't close the script tag.
   const config = JSON.stringify({
     shopName: settings.shopName,
@@ -192,7 +192,7 @@ export function renderInboxPage({ settings, waiting, followUp, selected }) {
 
   return page(
     `Inbox – ${settings.shopName} · ${PRODUCT}`,
-    `${adminHeader({ shopName: settings.shopName, active: "inbox", waiting })}
+    `${adminHeader({ shopName: settings.shopName, active: "inbox", waiting, account })}
     <main class="inbox${selected ? " has-selection" : ""}" id="inbox">
       <section class="list" aria-label="Conversations">
         <div class="list-head">
@@ -269,6 +269,7 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
         waiting: waitingCount(store),
         followUp: ctx.followUpTemplate,
         selected: pageMatch[1] ?? null,
+        account: ctx.account ?? null,
       })
     );
     return true;
