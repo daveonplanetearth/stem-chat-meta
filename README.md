@@ -62,7 +62,7 @@ Nobody has a password. People sign in with a link emailed to them, which works o
 
 **The super-admin's first sign-in:** go to `/login`, enter `SUPER_ADMIN_EMAIL`, open the link and press **Sign in**, then scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password) and enter its code. After that, each sign-in is a link plus a code. Sessions last 12 hours.
 
-**Shops:** on `/super`, enter the shop's name and the owner's email to send an invitation (valid 7 days; resend or revoke from the same page). The owner gives their name, accepts the terms and lands on **Shop details**. Owners stay signed in for 30 days and can add an authenticator app from **Account**.
+**Shops:** on `/super`, enter the shop's name and the owner's email to send an invitation (valid 7 days; resend or revoke from the same page). The owner gives their name, accepts the terms and lands on **Shop details**. Owners stay signed in for 30 days and can add an authenticator app from **Account**. A shop that already exists but has no owner (such as the demo shop) shows **Invite owner** on `/super` instead. Each email address can have only one account, so to be the owner of a shop yourself, use a second address (a Gmail plus-address such as `you+myflorist@gmail.com` works).
 
 **Lost phone?** On the server, `npm run reset-authenticator -- someone@example.com` removes their authenticator and signs them out everywhere; they set up a new one at their next sign-in.
 

@@ -131,6 +131,8 @@ export const STYLE = `
   table.shops { width:100%; border-collapse:collapse; font-size:14px; }
   table.shops th, table.shops td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
   table.shops form { display:inline; margin:0; }
+  table.shops form.invite-owner { display:flex; gap:6px; margin-top:6px; }
+  table.shops form.invite-owner input { min-height:36px; padding:6px 10px; }
   .terms { display:flex; gap:10px; align-items:flex-start; margin-top:14px; }
   .terms label { margin:0; font-weight:400; }
   footer.foot { text-align:center; color:var(--muted); font-size:13px; padding:28px 16px 36px; }

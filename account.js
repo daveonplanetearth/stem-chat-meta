@@ -245,7 +245,13 @@ export function renderSuper({ shops, termsReady, error = null, message = null, f
       return `<tr>
         <td><strong>${esc(shop.name)}</strong><br><span class="muted">#${shop.id} · joined ${esc(shortDate(shop.created_at))}</span></td>
         <td>${esc(STATUS_LABELS[shop.status] ?? shop.status)}${shop.approved_at ? "" : '<br><span class="muted">not approved</span>'}</td>
-        <td>${owner ? esc(owner.email) : '<span class="muted">none yet</span>'}${inviteCells}</td>
+        <td>${owner ? esc(owner.email) : '<span class="muted">none yet</span>'}${inviteCells}${
+          !owner && open.length === 0 && termsReady
+            ? `<form method="post" action="/super/shops/${shop.id}/invite-owner" class="invite-owner">
+                <input name="email" type="email" placeholder="Owner's email" aria-label="Owner's email for ${esc(shop.name)}" required>
+                <button class="secondary" type="submit">Invite owner</button></form>`
+            : ""
+        }</td>
         <td>${connection ? `+${esc(connection.display_number ?? connection.phone_number_id)}` : '<span class="muted">not connected</span>'}</td>
         <td><form method="post" action="/super/shops/${shop.id}/open"><button type="submit">Open</button></form></td>
       </tr>`;
@@ -508,6 +514,17 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
       } else {
         auth.revokeInvite(id, user.id);
         redirect(res, "/super?notice=revoked");
+      }
+      return true;
+    }
+
+    const ownerInvite = p.match(/^\/super\/shops\/(\d+)\/invite-owner$/);
+    if (ownerInvite && req.method === "POST") {
+      try {
+        const { emailed } = await auth.inviteOwner({ shopId: Number(ownerInvite[1]), email: String((await form()).get("email") ?? ""), createdBy: user.id });
+        redirect(res, `/super?notice=${emailed ? "invited" : "not_emailed"}`);
+      } catch (err) {
+        show(400, { error: err.message });
       }
       return true;
     }

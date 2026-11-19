@@ -315,6 +315,32 @@ await test("an owner can't open another shop", async () => {
   assert.notEqual(ctx.auth.shopForSession(ctx.auth.readSession(owner.sessionId)), other.shopId);
 });
 
+await test("an existing shop with no owner can get one, keeping its stage and data", async () => {
+  const { database, auth, lastToken } = setup();
+  const demo = database.createShop({ name: "My Florist", status: "live", approvedAt: new Date() });
+  database.forShop(demo).saveMessage({ id: "m1", waId: "447700900001", direction: "in", type: "text", body: "Hi" });
+
+  const { emailed } = await auth.inviteOwner({ shopId: demo, email: "Dave+MyFlorist@example.com" });
+  assert.equal(emailed, true);
+  await assert.rejects(() => auth.inviteOwner({ shopId: demo, email: "other@example.com" }), /invitation waiting/);
+  const accepted = auth.acceptInvite(lastToken(), { name: "Dave", acceptedTerms: true });
+  assert.equal(accepted.user.shop_id, demo);
+  assert.equal(accepted.user.email, "dave+myflorist@example.com");
+  assert.equal(database.getShop(demo).status, "live");
+  assert.equal(database.forShop(demo).conversationMessages("447700900001").length, 1);
+  await assert.rejects(() => auth.inviteOwner({ shopId: demo, email: "another@example.com" }), /already has an owner/);
+});
+
+await test("inviting an owner needs TERMS_VERSION, a real shop and an unused address", async () => {
+  await assert.rejects(() => setup({ termsVersion: "" }).auth.inviteOwner({ shopId: 1, email: "a@example.com" }), /TERMS_VERSION/);
+  const { database, auth } = setup();
+  await assert.rejects(() => auth.inviteOwner({ shopId: 99, email: "a@example.com" }), /no such shop/);
+  const shopId = database.createShop({ name: "My Florist", status: "live" });
+  await auth.requestSignIn(ADMIN, "1.1.1.1");
+  await assert.rejects(() => auth.inviteOwner({ shopId, email: ADMIN }), /already has a Stem Chat account/);
+  await assert.rejects(() => auth.inviteOwner({ shopId, email: "nope" }), /valid email/);
+});
+
 await test("a lost phone: resetting the authenticator ends every session and asks for a new one", async () => {
   const { resetAuthenticator } = await import("./reset-authenticator.js");
   const ctx = setup();

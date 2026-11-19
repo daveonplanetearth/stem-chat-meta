@@ -109,6 +109,15 @@ try {
   r = await go("GET", "/super", { cookie: david });
   check("the opening is in Recent activity", r.body.includes("opened_shop"), "");
   check("Boulevard has moved on to Details done", r.body.includes("Details done"), "");
+  check("My Florist, which has no owner, offers Invite owner", r.body.includes('action="/super/shops/1/invite-owner"'), "");
+  r = await go("POST", "/super/shops/1/invite-owner", { cookie: david, form: { email: "dave+myflorist@example.com" } });
+  check("an owner is invited for the existing shop", r.status === 303 && r.location === "/super?notice=invited", `${r.status} ${r.location}`);
+  r = await go("POST", "/invite", { form: { token: lastLink("/invite"), name: "Dave", accept: "yes" } });
+  const owner1 = r.cookie;
+  r = await go("GET", "/admin", { cookie: owner1 });
+  check("they sign in to the existing shop, with its data", r.status === 200 && r.body.includes("My Florist") && !r.body.includes("This is recorded"), r.status);
+  r = await go("GET", "/super", { cookie: david });
+  check("the existing shop keeps its stage", /My Florist[\s\S]*?<td>Live/.test(r.body), "");
 
   // Protections, and the retired shared password.
   r = await go("POST", "/login", { form: { email: "x@example.com" }, headers: { origin: "https://evil.example" } });

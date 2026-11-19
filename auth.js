@@ -140,6 +140,25 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
     return { shopId, inviteId, emailed };
   }
 
+  // Invites an owner for a shop that already exists but has none (e.g. the demo shop). The shop's data,
+  // settings and WhatsApp number stay as they are. Returns { inviteId, emailed }.
+  async function inviteOwner({ shopId, email, createdBy = null }) {
+    if (!termsVersion) {
+      throw new Error("Set TERMS_VERSION first: owners must accept the terms, privacy notice and data processing agreement");
+    }
+    const address = normalise(email);
+    if (!database.getShop(shopId)) throw new Error("There's no such shop");
+    if (!EMAIL.test(address)) throw new Error("Enter a valid email address");
+    if (database.usersForShop(shopId).some((u) => u.role === "owner")) throw new Error("That shop already has an owner");
+    if (database.invitesForShop(shopId).some((i) => !i.accepted_at && !i.revoked_at && i.expires_at > now().toISOString())) {
+      throw new Error("That shop already has an invitation waiting: resend or revoke it instead");
+    }
+    if (database.userByEmail(address)) throw new Error("That email address already has a Stem Chat account");
+    const inviteId = database.createInvite({ shopId, email: address, createdBy, expiresAt: later(INVITE_DAYS * DAY), at: now() });
+    database.audit({ userId: createdBy, shopId, action: "invite_created", detail: `invite ${inviteId}`, at: now() });
+    return { inviteId, emailed: await sendInviteEmail(database.getInvite(inviteId)) };
+  }
+
   // Sends a fresh link (the old one stops working) and restarts the 7 days. Returns false if the
   // invitation was already accepted or revoked.
   async function resendInvite(inviteId, by = null) {
@@ -180,7 +199,8 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
         if (!database.acceptInvite(invite.id, now())) throw new Error("used");
         const userId = database.createUser({ shopId: invite.shop_id, email: invite.email, name: ownerName, role: "owner", at: now() });
         database.recordAcceptance(userId, termsVersion, now());
-        database.setShopStatus(invite.shop_id, "signed_up");
+        // A new shop moves on from "invited"; an existing shop getting its first owner keeps its stage.
+        if (database.getShop(invite.shop_id).status === "invited") database.setShopStatus(invite.shop_id, "signed_up");
         database.shopEvent(invite.shop_id, "invite_accepted", now());
         database.audit({ userId, shopId: invite.shop_id, action: "invite_accepted", detail: `invite ${invite.id}`, at: now() });
         return database.getUser(userId);
@@ -316,7 +336,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
 
   return {
     requestSignIn, checkSignInLink, useSignInLink,
-    invite, resendInvite, revokeInvite, checkInviteLink, acceptInvite,
+    invite, inviteOwner, resendInvite, revokeInvite, checkInviteLink, acceptInvite,
     needsTerms, acceptTerms,
     readSession, endSession, endAllSessions,
     secondFactorNeeded, startTotpSetup, confirmTotpSetup, checkSecondFactor,
