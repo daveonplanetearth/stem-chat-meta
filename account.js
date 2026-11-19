@@ -53,7 +53,7 @@ function redirect(res, to, headers = {}) {
   res.end();
 }
 
-const isApi = (path) => path.startsWith("/admin/api/") || path.startsWith("/admin/media/");
+const isApi = (path) => path.startsWith("/admin/api/") || path.startsWith("/admin/media/") || path.startsWith("/api/");
 
 // Checks the request's session. Returns { session, sessionId } if it can be used, or sends the
 // person where they need to go (sign in, authenticator, terms) and returns null.

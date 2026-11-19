@@ -244,7 +244,9 @@ export function openDatabase(dbPath = "data/florist.db") {
     hasAccepted: db.prepare(`SELECT 1 AS yes FROM acceptances WHERE user_id = ? AND terms_version = ?`),
 
     // --- Connecting WhatsApp ---
-    createAttempt: db.prepare(`INSERT INTO connect_attempts (id_hash, shop_id, user_id, created_at) VALUES (?, ?, ?, ?)`),
+    createAttempt: db.prepare(
+      `INSERT INTO connect_attempts (id_hash, shop_id, user_id, previous_status, created_at) VALUES (?, ?, ?, ?, ?)`
+    ),
     getAttempt: db.prepare(`SELECT * FROM connect_attempts WHERE id_hash = ?`),
     latestAttempt: db.prepare(`SELECT * FROM connect_attempts WHERE shop_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`),
     useAttempt: db.prepare(`
@@ -252,9 +254,11 @@ export function openDatabase(dbPath = "data/florist.db") {
       WHERE id_hash = ? AND status = 'started' AND used_at IS NULL AND created_at > ?
     `),
     finishAttempt: db.prepare(`
-      UPDATE connect_attempts SET status = ?, finished_at = ?, error = ?, token_encrypted = NULL, key_id = NULL WHERE id_hash = ?
+      UPDATE connect_attempts SET status = ?, finished_at = ?, error = ?, token_encrypted = NULL, key_id = NULL,
+        code_encrypted = NULL, code_key_id = NULL WHERE id_hash = ?
     `),
     setAttemptToken: db.prepare(`UPDATE connect_attempts SET token_encrypted = ?, key_id = ? WHERE id_hash = ?`),
+    setAttemptCode: db.prepare(`UPDATE connect_attempts SET code_encrypted = ?, code_key_id = ? WHERE id_hash = ?`),
     addSetupStep: db.prepare(`
       INSERT INTO setup_steps (attempt_id_hash, shop_id, position, step, next_run_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
     `),
@@ -731,8 +735,8 @@ export function openDatabase(dbPath = "data/florist.db") {
     // --- Connecting WhatsApp: attempts and the set-up job's steps (see setup-job.js) ---
 
     // idHash: hash of the one-time attempt ID given to the Connect page.
-    createAttempt({ idHash, shopId, userId = null, at = new Date() }) {
-      statements.createAttempt.run(idHash, shopId, userId, at.toISOString());
+    createAttempt({ idHash, shopId, userId = null, previousStatus = null, at = new Date() }) {
+      statements.createAttempt.run(idHash, shopId, userId, previousStatus, at.toISOString());
     },
 
     getAttempt(idHash) {
@@ -751,13 +755,18 @@ export function openDatabase(dbPath = "data/florist.db") {
       return used ? statements.getAttempt.get(idHash) : null;
     },
 
-    // Ends the attempt (finished, cancelled or failed) and drops any token still held on it.
+    // Ends the attempt (finished, cancelled or failed) and drops any code or token still held on it.
     finishAttempt(idHash, status, { error = null, at = new Date() } = {}) {
       statements.finishAttempt.run(status, at.toISOString(), error, idHash);
     },
 
     setAttemptToken(idHash, { tokenEncrypted, keyId }) {
       statements.setAttemptToken.run(tokenEncrypted, keyId, idHash);
+    },
+
+    // Meta's one-time code, encrypted; null clears it once it's been swapped for the token.
+    setAttemptCode(idHash, { codeEncrypted = null, keyId = null } = {}) {
+      statements.setAttemptCode.run(codeEncrypted, keyId, idHash);
     },
 
     // Queues the job's steps in order; only the first is ready to run.

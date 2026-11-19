@@ -254,10 +254,13 @@ export const MIGRATIONS = [
         -- id: the one-time attempt ID given to the page (stored as a hash). The business token from
         -- Meta is kept here, encrypted, until the phone number is known and the connection is saved.
         -- session_event: Meta's raw Embedded Signup event, for David to read if something goes wrong.
+        -- code: Meta's one-time code (valid 5 minutes), encrypted until the job swaps it for the token.
+        -- previous_status: the shop's stage before connecting, to go back to if the attempt is cancelled.
         CREATE TABLE connect_attempts (
           id_hash          TEXT PRIMARY KEY,
           shop_id          INTEGER NOT NULL REFERENCES shops (id),
           user_id          INTEGER REFERENCES users (id),
+          previous_status  TEXT,
           status           TEXT NOT NULL DEFAULT 'started' CHECK (status IN
                              ('started', 'running', 'finished', 'cancelled', 'failed')),
           created_at       TEXT NOT NULL,
@@ -265,6 +268,8 @@ export const MIGRATIONS = [
           finished_at      TEXT,
           waba_id          TEXT,
           session_event    TEXT,
+          code_encrypted   TEXT,
+          code_key_id      TEXT,
           token_encrypted  TEXT,
           key_id           TEXT,
           error            TEXT

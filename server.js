@@ -13,6 +13,7 @@ import path from "node:path";
 import { handleAccount, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
+import { handleConnect } from "./connect.js";
 import { detailsComplete } from "./details.js";
 import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
@@ -42,6 +43,9 @@ const {
   SETTINGS_PATH = "settings.json",
   PUBLIC_URL = "",
   SUPER_ADMIN_EMAIL = "",
+  META_APP_ID = "",
+  META_CONFIG_ID = "",
+  EMBEDDED_SIGNUP_EXTRAS = "",
   TERMS_VERSION = "",
   NODE_ENV = "",
 } = process.env;
@@ -131,6 +135,26 @@ const auth = createAuth({
 if (!SUPER_ADMIN_EMAIL) console.warn("SUPER_ADMIN_EMAIL isn't set, so nobody can sign in as the super-admin");
 setInterval(() => database.deleteExpiredSessions(), DAY).unref();
 
+// Meta's Embedded Signup pop-up, for connecting a shop's WhatsApp. The version and its extras are
+// settings, since Meta changes them (see the PRD's B1).
+let signupExtras = { setup: {}, featureType: "whatsapp_business_app_onboarding", sessionInfoVersion: "3" };
+try {
+  if (EMBEDDED_SIGNUP_EXTRAS) signupExtras = JSON.parse(EMBEDDED_SIGNUP_EXTRAS);
+} catch {
+  console.error("EMBEDDED_SIGNUP_EXTRAS isn't valid JSON");
+  process.exit(1);
+}
+const connectContext = {
+  database,
+  keys,
+  signupConfig: { appId: META_APP_ID, configId: META_CONFIG_ID, graphVersion: GRAPH_VERSION, extras: signupExtras },
+  // Until alerts by email (B7), problems for David are logged and kept in the audit log.
+  alert(kind, shopId, detail) {
+    console.warn(`Alert for David: ${kind} for shop ${shopId}: ${detail}`);
+    database.audit({ shopId, action: `alert_${kind}`, detail });
+  },
+};
+
 // Behind a host's proxy, requests arrive over HTTPS even though the server sees plain HTTP.
 const isSecure = (req) => req.headers["x-forwarded-proto"] === "https" || NODE_ENV === "production";
 const clientIp = (req) =>
@@ -190,6 +214,15 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (await handleAccount({ req, res, url, readBody, ctx: { auth, database, secure: isSecure, clientIp } })) return;
+
+    if (url.pathname.startsWith("/api/whatsapp/")) {
+      const signedIn = requireAccount({ req, res, url, auth, secure: isSecure(req) });
+      if (!signedIn) return;
+      const id = auth.shopForSession(signedIn.session);
+      if (!id) return send(res, 404, "Not found");
+      await handleConnect({ req, res, url, readBody, session: signedIn.session, shopId: id, ctx: connectContext });
+      return;
+    }
 
     if (url.pathname.startsWith("/admin")) {
       // The console and inbox for the signed-in person's shop, or the shop the super-admin has opened.
