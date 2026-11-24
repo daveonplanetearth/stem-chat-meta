@@ -25,7 +25,7 @@ export const igsidOf = (key) => String(key).slice(3);
 // appId and appSecret: the Meta app's (META_APP_ID, APP_SECRET), as for WhatsApp. configId: the
 // configuration made under Use cases > Manage messaging & content on Instagram > API setup with
 // Unified login (INSTAGRAM_CONFIG_ID). Its permissions: instagram_basic and instagram_manage_messages.
-export function createInstagramClient({ appId, appSecret, configId, graphVersion = "v23.0", fetch = globalThis.fetch }) {
+export function createInstagramClient({ appId, appSecret, configId, graphVersion = "v27.0", fetch = globalThis.fetch }) {
   async function call(url, init = {}) {
     let response;
     try {
@@ -87,6 +87,14 @@ export function createInstagramClient({ appId, appSecret, configId, graphVersion
 
     // A customer's name and handle (only for people who have messaged the account).
     profile: (igsid, token) => graph(`/${encodeURIComponent(igsid)}?fields=name,username`, token),
+
+    // The account's conversations, most recently updated first: [{ id, updated_time }].
+    conversations: (igId, token) =>
+      graph(`/${encodeURIComponent(igId)}/conversations?platform=instagram&fields=id,updated_time&limit=10`, token),
+
+    // A conversation's latest messages, newest first: [{ id, created_time, from, to, message, attachments }].
+    conversationMessages: (conversationId, token) =>
+      graph(`/${encodeURIComponent(conversationId)}?fields=messages.limit(20){id,created_time,from,to,message,attachments}`, token),
 
     send: (igId, token, body) =>
       graph(`/${encodeURIComponent(igId)}/messages`, token, {
@@ -234,9 +242,10 @@ export function readInstagramEvent(event) {
 
 // Instagram echoes every message the account sends, including Stem Chat's, sometimes before the send
 // call has returned its message ID. So each message is expected just before it's sent, and its echo
-// is claimed by matching the customer and text within a minute.
+// is claimed by matching the customer and text within ten minutes.
 const pendingEchoes = new Map();
-const ECHO_WAIT = 60 * 1000;
+// Long enough for the fallback that fetches messages (instagram-poll.js) to see our own messages too.
+const ECHO_WAIT = 10 * 60 * 1000;
 
 export function expectEcho(igUserId, to, text, now = Date.now()) {
   const key = `${igUserId}:${to}`;

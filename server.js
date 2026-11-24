@@ -25,6 +25,7 @@ import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js
 import { isOpenNow } from "./hours.js";
 import { createInstagramClient } from "./instagram.js";
 import { checkInstagramTokens, handleInstagramConnect } from "./instagram-connect.js";
+import { pollInstagram } from "./instagram-poll.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
 import { newShopSettings } from "./shop-defaults.js";
@@ -56,6 +57,10 @@ const {
   TERMS_VERSION = "",
   NODE_ENV = "",
   INSTAGRAM_CONFIG_ID = "",
+  // Unified Login is newer than the version WhatsApp is pinned to, so Instagram has its own.
+  INSTAGRAM_GRAPH_VERSION = "v27.0",
+  // Until Meta's Instagram message webhooks are proven, new messages are also fetched this often (0: off).
+  INSTAGRAM_POLL_SECONDS = "10",
 } = process.env;
 
 for (const [name, value] of Object.entries({ VERIFY_TOKEN, APP_SECRET })) {
@@ -107,7 +112,7 @@ try {
 }
 
 // Instagram direct messages (Unified Login, with the same Meta app as WhatsApp), if its configuration is set.
-const instagramClient = createInstagramClient({ appId: META_APP_ID, appSecret: APP_SECRET, configId: INSTAGRAM_CONFIG_ID, graphVersion: GRAPH_VERSION });
+const instagramClient = createInstagramClient({ appId: META_APP_ID, appSecret: APP_SECRET, configId: INSTAGRAM_CONFIG_ID, graphVersion: INSTAGRAM_GRAPH_VERSION });
 
 // Each shop's store, settings, number, token and sender, built from the database when first needed.
 const config = {
@@ -238,6 +243,23 @@ function checkTokens() {
 }
 checkTokens();
 setInterval(checkTokens, DAY).unref();
+// The fallback for Instagram messages Meta doesn't send as webhooks (instagram-poll.js).
+let polling = false;
+async function pollInstagramNow() {
+  if (polling) return;
+  polling = true;
+  try {
+    const { handled } = await pollInstagram({ database, keys, client: instagramClient, ctx: webhookContext });
+    if (handled) console.log(`Instagram: fetched ${handled} new message${handled === 1 ? "" : "s"}`);
+  } catch (err) {
+    console.error("Instagram poll failed:", err);
+  } finally {
+    polling = false;
+  }
+}
+if (instagramClient.configured && Number(INSTAGRAM_POLL_SECONDS) > 0) {
+  setInterval(pollInstagramNow, Number(INSTAGRAM_POLL_SECONDS) * 1000).unref();
+}
 const isInstagramPath = (p) =>
   p === "/api/instagram/connect" || p === "/api/instagram/disconnect" || p === "/connect/instagram/callback" || p.startsWith("/instagram/");
 

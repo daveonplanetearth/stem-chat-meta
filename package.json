@@ -18,7 +18,8 @@
     "shop-settings": "node --disable-warning=ExperimentalWarning --env-file=.env shop-settings.js",
     "test-email": "node --env-file=.env send-test-email.js",
     "reset-authenticator": "node --disable-warning=ExperimentalWarning --env-file=.env reset-authenticator.js",
-    "disconnect-shop": "node --disable-warning=ExperimentalWarning --env-file=.env disconnect-shop.js"
+    "disconnect-shop": "node --disable-warning=ExperimentalWarning --env-file=.env disconnect-shop.js",
+    "instagram-check": "node --disable-warning=ExperimentalWarning --env-file=.env instagram-check.js"
   },
   "engines": {
     "node": ">=22.13"

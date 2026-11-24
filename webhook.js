@@ -77,6 +77,12 @@ const ACCOUNT_FIELDS = new Set(["account_update", "message_template_status_updat
 // ctx.historyImported(shopId, result) hears how a history import went (server.js).
 export async function handleEvent(body, ctx) {
   if (body.object === "instagram") return handleInstagram(body, ctx);
+  if (body.object && body.object !== "whatsapp_business_account") {
+    // Not something Stem Chat handles: say so, so a misconfigured webhook doesn't fail silently.
+    const fields = (body.entry ?? []).flatMap((e) => [...(e.changes ?? []).map((c) => c.field), ...(e.messaging ? ["messaging"] : [])]);
+    console.warn(`Ignored a webhook for "${body.object ?? "no object"}" (${fields.join(", ") || "no fields"})`);
+    return;
+  }
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};

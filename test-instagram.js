@@ -20,6 +20,8 @@ import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest } from
 import { menuMessage } from "./conversation.js";
 import { QUESTIONS, questionMessage } from "./questions.js";
 import { renderConnectPage } from "./connect-page.js";
+import { checkInstagram } from "./instagram-check.js";
+import { pollInstagram } from "./instagram-poll.js";
 import { openShop } from "./shop-context.js";
 import { openDatabase } from "./store.js";
 import { decryptToken, encryptToken, newTokenKey, parseTokenKeys } from "./tokens.js";
@@ -57,6 +59,8 @@ function fakeClient(overrides = {}) {
     subscribe: answer("subscribe", () => ok({ success: true })),
     unsubscribe: answer("unsubscribe", () => ok({ success: true })),
     profile: answer("profile", () => ok({ name: "Emma Brown", username: "emma.b" })),
+    conversations: answer("conversations", () => ok({ data: [] })),
+    conversationMessages: answer("conversationMessages", () => ok({ messages: { data: [] } })),
     send: answer("send", () => ok({ recipient_id: IGSID, message_id: `m_out_${++sent}` })),
   };
 }
@@ -186,7 +190,7 @@ await test("our own sends are expected, so their echoes are claimed; an unexpect
   assert.equal(claimEcho("acct", CUSTOMER, "Thanks!", 2000), true);
   assert.equal(claimEcho("acct", CUSTOMER, "Thanks!", 3000), false, "each claimed once");
   expectEcho("acct", CUSTOMER, "Old", 1000);
-  assert.equal(claimEcho("acct", CUSTOMER, "Old", 1000 + 61 * 1000), false, "forgotten after a minute");
+  assert.equal(claimEcho("acct", CUSTOMER, "Old", 1000 + 11 * 60 * 1000), false, "forgotten after ten minutes");
 });
 
 // --- The webhook ---
@@ -451,6 +455,88 @@ await test("the Instagram client builds Meta's Unified Login requests on graph.f
   await client.send("17841", "SUAT", { recipient: { id: "1" }, message: { text: "hi" } });
   assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/messages");
   assert.equal(requests.at(-1).init.headers.Authorization, "Bearer SUAT");
+});
+
+await test("npm run instagram-check says what the account and the app are subscribed to, without printing the token", async () => {
+  const keyText = `k1:${newTokenKey()}`;
+  const checkKeys = parseTokenKeys(keyText);
+  const database = openDatabase(":memory:");
+  const shopId = database.createShop({ name: "Boulevard Florists", status: "live" });
+  database.saveInstagramConnection({ shopId, igUserId: IG_ACCOUNT, username: "daveonplanetearth", ...encryptToken("SECRET-SUAT", checkKeys, `instagram:${shopId}`) });
+  const asked = [];
+  const answers = {
+    [`/${IG_ACCOUNT}/subscribed_apps`]: { data: [] },
+    [`/${IG_ACCOUNT}/conversations`]: { data: [{ updated_time: "2026-11-24T17:00:00+0000", participants: { data: [{ id: IG_ACCOUNT, username: "daveonplanetearth" }, { id: "5", username: "stemchat.testuser" }] } }] },
+    "/42/subscriptions": { data: [{ object: "whatsapp_business_account", fields: [{ name: "messages" }] }] },
+    "/debug_token": { data: { app_id: "42", type: "SYSTEM_USER", is_valid: true, expires_at: 0, scopes: ["instagram_basic"], granular_scopes: [{ scope: "instagram_basic", target_ids: [IG_ACCOUNT] }] } },
+  };
+  const fetch = async (url, init = {}) => {
+    const path = new URL(url).pathname.replace(/^\/v[\d.]+/, "");
+    asked.push([path, init.method ?? "GET", init.headers?.Authorization]);
+    return { ok: true, status: 200, json: async () => (init.method === "POST" ? { success: true } : answers[path] ?? { error: { message: "nope", code: 100 } }) };
+  };
+  const env = { TOKEN_KEYS: keyText, META_APP_ID: "42", APP_SECRET: "s", INSTAGRAM_CONFIG_ID: "c" };
+  const lines = await checkInstagram({ database, shopId, env, fetch });
+  const out = lines.join("\n");
+  assert.match(out, /@daveonplanetearth[\s\S]*Last Instagram webhook received: never/);
+  assert.match(out, /sends webhooks to NO apps: run again with subscribe after the shop ID/);
+  assert.match(out, /No Instagram webhooks are set up on the app/);
+  assert.doesNotMatch(out, /SECRET-SUAT/);
+  assert.match(out, /The token: valid, SYSTEM_USER, expires never\n  Permissions: instagram_basic\n  instagram_basic: 17841400000000001 \(this account\)\n  instagram_manage_messages is MISSING/);
+  assert.match(out, /Recent conversations Meta has for the account:\n  @stemchat\.testuser, last message 2026-11-24T17:00:00\+0000/);
+  assert.deepEqual(asked.map((a) => a[2]), ["Bearer 42|s", "Bearer SECRET-SUAT", "Bearer SECRET-SUAT", "Bearer 42|s"], "the token and the app's settings are read with the app token");
+
+  answers[`/${IG_ACCOUNT}/subscribed_apps`] = { data: [{ id: "42", name: "Stem Chat", subscribed_fields: ["messages", "messaging_seen"] }] };
+  answers["/42/subscriptions"] = { data: [{ object: "instagram", callback_url: "https://x.ngrok/webhook", active: true, fields: [{ name: "messages" }] }] };
+  const again = (await checkInstagram({ database, shopId, env, fetch, subscribe: true })).join("\n");
+  assert.match(again, /Subscribed the account again: messages, messaging_postbacks, messaging_seen, messaging_referral/);
+  assert.match(again, /Stem Chat \(this app\): messages, messaging_seen/);
+  assert.match(again, /Instagram: https:\/\/x\.ngrok\/webhook, active\n  Fields: messages/);
+  assert.deepEqual(await checkInstagram({ database, shopId: 99, env, fetch }), ["Shop 99 has no Instagram account connected."]);
+});
+
+await test("the fallback fetches new messages and handles them like webhooks: answered once, past chats left alone, our own echoes ignored", async () => {
+  const messages = [];
+  const client = fakeClient({
+    conversations: () => ok({ data: [{ id: "conv-1", updated_time: messages.at(-1)?.created_time ?? "2026-11-24T09:00:00+0000" }] }),
+    conversationMessages: () => ok({ id: "conv-1", messages: { data: [...messages].reverse() } }),
+  });
+  const { database, shopId, store, ctx } = shopWithInstagram({ client });
+  const customer = { id: IGSID, username: "stemchat.testuser" };
+  const shopAccount = { id: IG_ACCOUNT, username: "boulevardflorists" };
+  const say = (id, text, at, from = customer, to = shopAccount) =>
+    messages.push({ id, created_time: at.replace("Z", "+0000"), from, to: { data: [to] }, message: text });
+  const poll = (at) => pollInstagram({ database, keys, client, ctx, now: () => new Date(at) });
+
+  say("m_old", "An old chat", "2026-11-24T09:00:00Z");
+  assert.deepEqual(await poll("2026-11-24T10:00:00Z"), { checked: 0, handled: 0 }, "the first poll only notes where to start");
+  assert.equal(store.getKv("instagram_polled_until"), "2026-11-24T10:00:00.000Z");
+  assert.deepEqual(await poll("2026-11-24T10:00:10Z"), { checked: 1, handled: 0 }, "past chats aren't answered");
+
+  say("m_1", "Do you do weddings?", "2026-11-24T10:00:15Z");
+  assert.deepEqual(await poll("2026-11-24T10:00:20Z"), { checked: 1, handled: 1 });
+  const sends = () => client.calls.filter((c) => c[0] === "send");
+  assert.equal(sends().length, 1);
+  assert.match(sends()[0][3].message.text, /Congratulations!/);
+  assert.equal(store.customerProfile(CUSTOMER).channel, "instagram");
+
+  // Our reply comes back as a message from the shop: claimed, not taken as the team replying.
+  say("m_out_1", sends()[0][3].message.text, "2026-11-24T10:00:21Z", shopAccount, customer);
+  // The tapped quick reply comes back as its text, which answers the question.
+  say("m_2", "Wedding", "2026-11-24T10:00:25Z");
+  await poll("2026-11-24T10:00:30Z");
+  assert.equal(store.getState(CUSTOMER).handover_until, null, "our own message didn't quieten the assistant");
+  assert.match(sends().at(-1)[3].message.text, /What's the date/);
+  assert.deepEqual(store.openEnquiries()[0].details, { eventType: "Wedding" });
+
+  // Nothing new: nothing sent again. A reply typed in the Instagram app counts as the team's.
+  const before = sends().length;
+  await poll("2026-11-24T10:00:40Z");
+  assert.equal(sends().length, before);
+  say("m_app", "Hi, it's Sally!", "2026-11-24T10:00:45Z", shopAccount, customer);
+  await poll("2026-11-24T10:00:50Z");
+  assert.ok(new Date(store.getState(CUSTOMER).handover_until) > new Date("2026-11-24T10:00:50Z"));
+  assert.equal(database.activeInstagram(shopId).last_webhook_at, null, "fetching isn't counted as a webhook");
 });
 
 console.log(`\n${passed} tests passed`);
