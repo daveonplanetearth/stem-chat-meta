@@ -3,6 +3,7 @@
 // the pages and cookies that use it are in account.js.
 // Only hashes of links and session IDs are stored, so a copy of the database can't be used to sign in.
 
+import { channelsName } from "./features.js";
 import crypto from "node:crypto";
 import { decryptToken, encryptToken } from "./tokens.js";
 import { newTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
@@ -109,7 +110,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
       to: invite.email,
       subject: `You're invited to set up Stem Chat for ${shop.name}`,
       text:
-        `You've been invited to set up Stem Chat, the WhatsApp assistant, for ${shop.name}.\n\n` +
+        `You've been invited to set up Stem Chat, the ${channelsName()} assistant, for ${shop.name}.\n\n` +
         `Open this link to start:\n\n${link}\n\nIt works until ${new Date(invite.expires_at).toUTCString()}.`,
       html: linkEmail(`Set up Stem Chat for ${shop.name}`, "Get started", link, `This invitation works for ${INVITE_DAYS} days.`),
     });

@@ -11,6 +11,7 @@
 // The link pages only use a link when the button is pressed, so email scanners that open links
 // can't use them up.
 
+import { features } from "./features.js";
 import { PRODUCT, brand, esc, footer, loginBrand, page } from "./layout.js";
 import { qrSvg } from "./qr.js";
 
@@ -233,7 +234,7 @@ const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { da
 
 export function renderSuper({ shops, termsReady, error = null, message = null, form = {}, audit = [] }) {
   const rows = shops
-    .map(({ shop, owner, connection, invites }) => {
+    .map(({ shop, owner, connection, instagram = null, invites }) => {
       const open = invites.filter((i) => !i.accepted_at && !i.revoked_at);
       const inviteCells = open
         .map(
@@ -252,7 +253,8 @@ export function renderSuper({ shops, termsReady, error = null, message = null, f
                 <button class="secondary" type="submit">Invite owner</button></form>`
             : ""
         }</td>
-        <td>${connection ? `+${esc(connection.display_number ?? connection.phone_number_id)}` : '<span class="muted">not connected</span>'}</td>
+        ${features.whatsapp ? `<td>${connection ? `+${esc(connection.display_number ?? connection.phone_number_id)}` : '<span class="muted">not connected</span>'}</td>` : ""}
+        <td>${instagram ? `@${esc(instagram.username ?? instagram.ig_user_id)}${instagram.health === "red" ? ' <span class="muted">(disconnected)</span>' : ""}` : '<span class="muted">not connected</span>'}</td>
         <td><form method="post" action="/super/shops/${shop.id}/open"><button type="submit">Open</button></form></td>
       </tr>`;
     })
@@ -282,8 +284,8 @@ export function renderSuper({ shops, termsReady, error = null, message = null, f
         </form>
       </div>
       <div class="card" style="overflow-x:auto">
-        <table class="shops"><thead><tr><th>Shop</th><th>Stage</th><th>Owner</th><th>WhatsApp</th><th></th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="muted">No shops yet.</td></tr>'}</tbody></table>
+        <table class="shops"><thead><tr><th>Shop</th><th>Stage</th><th>Owner</th>${features.whatsapp ? "<th>WhatsApp</th>" : ""}<th>Instagram</th><th></th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="muted">No shops yet.</td></tr>'}</tbody></table>
       </div>
       <div class="card" style="overflow-x:auto">
         <h2>Recent activity</h2>
@@ -477,6 +479,7 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
             shop,
             owner: database.usersForShop(shop.id).find((u) => u.role === "owner") ?? null,
             connection: database.activeConnection(shop.id),
+            instagram: database.activeInstagram(shop.id),
             invites: database.invitesForShop(shop.id),
           })),
           termsReady: Boolean(auth.termsVersion),

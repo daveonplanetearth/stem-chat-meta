@@ -18,6 +18,7 @@
 import fs from "node:fs";
 import { TYPE_LABELS, describeEnquiry } from "./flows.js";
 import { formatPhone } from "./florist.js";
+import { features } from "./features.js";
 import { instagramWindow, isInstagramKey } from "./instagram.js";
 import { PRODUCT, adminHeader, esc, page } from "./layout.js";
 import { quietUntil } from "./time.js";
@@ -59,14 +60,17 @@ function preview(type, body) {
   return labels[type] ?? "Message";
 }
 
+// Only Instagram conversations are shown while WhatsApp is switched off (features.js).
+const shown = (waId) => features.whatsapp || isInstagramKey(waId);
+
 // How many customers are waiting for a reply from the team.
 export function waitingCount(store) {
-  return new Set(store.openEnquiries().map((e) => e.wa_id)).size;
+  return new Set(store.openEnquiries().map((e) => e.wa_id).filter(shown)).size;
 }
 
 export function conversationList(store, { now = new Date(), floristId = "", days = 30, limit = 100 } = {}) {
   const rows = store.conversationList({ since: new Date(now.getTime() - days * DAY), excludeWaId: floristId, limit });
-  return rows.map((r) => ({
+  return rows.filter((r) => shown(r.wa_id)).map((r) => ({
     waId: r.wa_id,
     ...who(r.wa_id, r.name, r.username),
     lastAt: r.last_at,
@@ -257,10 +261,10 @@ const ERRORS = {
   empty: "Type a message first.",
   too_long: "That message is too long.",
   bad_photo: "Please choose a JPEG or PNG photo.",
-  photo_too_big: "That photo is too big. WhatsApp allows up to 5 MB.",
+  photo_too_big: "That photo is too big. Photos can be up to 5 MB.",
   no_template: "The follow-up template isn't set up yet (CUSTOMER_FOLLOWUP_TEMPLATE).",
   not_found: "Conversation not found.",
-  send_failed: "WhatsApp or Instagram didn't accept the message. Check the server log for details.",
+  send_failed: "Meta didn't accept the message. Check the server log for details.",
   forbidden: "Not allowed.",
   too_large: "That's too large to send.",
 };

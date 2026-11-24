@@ -6,6 +6,7 @@
 //   alerts    how long the assistant stays quiet after a reply (the florist's own alert mobile was
 //             taken off the form; a number already saved still gets alerts, see florist.js)
 
+import { features } from "./features.js";
 import { adminHeader, esc, footer, page, PRODUCT } from "./layout.js";
 
 export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -160,7 +161,7 @@ function messagesSection(s) {
 function alertsSection(s) {
   return `<label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
     <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 24)}">
-    <p class="muted">So it never talks over you, whether you reply from the inbox, the WhatsApp Business app or a phone alert.</p>`;
+    <p class="muted">So it never talks over you, whether you reply from the inbox${features.whatsapp ? ", the WhatsApp Business app, the Instagram app or a phone alert" : " or the Instagram app"}.</p>`;
 }
 
 const TITLES = {

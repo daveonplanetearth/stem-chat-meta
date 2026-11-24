@@ -508,7 +508,7 @@
   async function sendPhoto(file) {
     if (busy) return;
     if (!["image/jpeg", "image/png"].includes(file.type)) return setStatus("Please choose a JPEG or PNG photo.", true);
-    if (file.size > MAX_PHOTO_BYTES) return setStatus("That photo is too big. WhatsApp allows up to 5 MB.", true);
+    if (file.size > MAX_PHOTO_BYTES) return setStatus("That photo is too big. Photos can be up to 5 MB.", true);
     const textarea = document.getElementById("reply");
     const caption = textarea ? textarea.value.trim() : "";
     setBusy(true);

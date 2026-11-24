@@ -22,6 +22,7 @@ import { emailSenderFromEnv } from "./email.js";
 import { createMetaClient } from "./meta.js";
 import { createSetupJob } from "./setup-job.js";
 import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js";
+import { setFeatures } from "./features.js";
 import { isOpenNow } from "./hours.js";
 import { createInstagramClient } from "./instagram.js";
 import { checkInstagramTokens, handleInstagramConnect, resubscribeInstagram } from "./instagram-connect.js";
@@ -61,7 +62,12 @@ const {
   INSTAGRAM_GRAPH_VERSION = "v27.0",
   // Until Meta's Instagram message webhooks are proven, new messages are also fetched this often (0: off).
   INSTAGRAM_POLL_SECONDS = "10",
+  // "false" hides WhatsApp in Stem Chat's pages, so it looks Instagram-only (features.js).
+  FEATURE_WHATSAPP = "true",
 } = process.env;
+
+setFeatures({ whatsapp: FEATURE_WHATSAPP !== "false" });
+if (FEATURE_WHATSAPP === "false") console.log("WhatsApp is hidden in Stem Chat's pages (FEATURE_WHATSAPP=false)");
 
 for (const [name, value] of Object.entries({ VERIFY_TOKEN, APP_SECRET })) {
   if (!value) {
@@ -269,7 +275,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (req.method === "GET" && url.pathname === "/") {
-    return send(res, 200, "Florist WhatsApp demo is running. The demo shop is at /shop");
+    return send(res, 200, FEATURE_WHATSAPP === "false" ? "Stem Chat is running." : "Florist WhatsApp demo is running. The demo shop is at /shop");
   }
 
   if (req.method === "GET" && url.pathname === "/health") {
@@ -277,7 +283,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true, enabled: demo.isEnabled() }));
   }
 
-  if (req.method === "GET" && url.pathname === "/shop") {
+  if (req.method === "GET" && url.pathname === "/shop" && FEATURE_WHATSAPP !== "false") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(shopPage(demo.getSettings(), demo.shopNumber));
   }
@@ -381,6 +387,7 @@ function adminContextFor(id) {
     shopNumber: s.shopNumber ? `+${s.shopNumber}` : "",
     forms: s.flowIds.wedding || s.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
     templates: Boolean(s.templateNames.floristAlert || s.templateNames.customerFollowUp),
+    instagramUsername: database.activeInstagram(id)?.username ?? null,
     getSettings: s.getSettings,
     // Saving rebuilds the shop's context (so a new florist phone is used straight away), and moves a
     // newly signed-up shop on to "details done" once the assistant can answer the basics.

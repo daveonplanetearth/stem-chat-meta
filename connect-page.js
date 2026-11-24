@@ -4,6 +4,7 @@
 // Instagram (the Instagram PRD's WI1): a card with Connect Instagram, which goes to Instagram's
 // login page and back (instagram-connect.js), and the connected account.
 
+import { features } from "./features.js";
 import { INSTAGRAM_OUTCOMES } from "./instagram-connect.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 
@@ -289,9 +290,13 @@ export function renderConnectPage({ settings, waiting = 0, account = null, shopS
     `${adminHeader({ shopName: settings.shopName, active: "connect", waiting, account })}
     <main class="wrap" style="max-width:820px">
       <h1>Channels</h1>
-      <h2 class="channel">WhatsApp</h2>
+      ${
+        features.whatsapp
+          ? `<h2 class="channel">WhatsApp</h2>
       <div id="message" class="notice" hidden></div>
-      ${body}
+      ${body}`
+          : ""
+      }
       <h2 class="channel">Instagram</h2>
       ${instagramCard(instagram ?? {}, isOwner)}
     </main>

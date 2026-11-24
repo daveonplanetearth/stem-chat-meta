@@ -1,5 +1,7 @@
 // Shared look for the Stem Chat pages (dashboard, inbox, login).
 
+import { channelsName } from "./features.js";
+
 export const PRODUCT = "Stem Chat";
 
 export function esc(value) {
@@ -183,7 +185,7 @@ export function loginBrand() {
 }
 
 export function footer() {
-  return `<footer class="foot">${LOGO}${PRODUCT} · WhatsApp for florists</footer>`;
+  return `<footer class="foot">${LOGO}${PRODUCT} · ${channelsName()} for florists</footer>`;
 }
 
 // The top bar shared by the dashboard and the inbox.

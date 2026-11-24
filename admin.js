@@ -5,6 +5,7 @@
 // - See recent enquiries
 // - Shop details, in details.js
 
+import { features } from "./features.js";
 import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
 import { TYPE_LABELS, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
@@ -115,7 +116,7 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
     `${adminHeader({ shopName: settings.shopName, active: "dashboard", waiting: status.waiting ?? 0, account })}
     <main class="wrap">
       <p class="eyebrow">${esc(settings.shopName)}</p>
-      <h1>Your WhatsApp, in full bloom</h1>
+      <h1>${features.whatsapp ? "Your WhatsApp, in full bloom" : "Your messages, in full bloom"}</h1>
       <p class="muted">Instant replies, wedding and funeral enquiry forms and alerts, all tended for you.</p>
       ${noticeHtml}${errorHtml}
 
@@ -136,9 +137,14 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
               status.waiting ? `${status.waiting} waiting for a reply` : "Nothing waiting"
             }</a></dd>
             <dt>Shop</dt><dd>${esc(shopNow)}</dd>
-            <dt>WhatsApp number</dt><dd>${esc(status.number || "Not set")}</dd>
+            ${
+              features.whatsapp
+                ? `<dt>WhatsApp number</dt><dd>${esc(status.number || "Not set")}</dd>
             <dt>Enquiry forms</dt><dd>${esc(status.forms)}</dd>
-            <dt>Templates</dt><dd>${status.templates ? "Set up" : "Not set up"}</dd>
+            <dt>Templates</dt><dd>${status.templates ? "Set up" : "Not set up"}</dd>`
+                : ""
+            }
+            <dt>Instagram</dt><dd>${status.instagram ? `@${esc(status.instagram)}` : `<a href="/admin/connect">Not connected</a>`}</dd>
           </dl>
         </section>
 
@@ -230,6 +236,7 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
           relay: Boolean(ctx.floristId),
           forms: ctx.forms,
           templates: ctx.templates,
+          instagram: ctx.instagramUsername ?? null,
           waiting: waitingCount(ctx.store),
         },
         account: ctx.account ?? null,
@@ -284,8 +291,8 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
 
   if (url.pathname === "/admin" && req.method === "GET") {
     const notices = {
-      on: "WhatsApp automation is on.",
-      off: "WhatsApp automation is off. Messages are still saved.",
+      on: features.whatsapp ? "WhatsApp automation is on." : "Automatic replies are on.",
+      off: features.whatsapp ? "WhatsApp automation is off. Messages are still saved." : "Automatic replies are off. Messages are still saved.",
     };
     dashboard({ notice: notices[url.searchParams.get("notice")] ?? null });
     return true;
