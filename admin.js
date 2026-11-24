@@ -6,7 +6,7 @@
 // - Shop details, in details.js
 
 import { features } from "./features.js";
-import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
+import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseBouquetsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
 import { TYPE_LABELS, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
 import { handleInbox, waitingCount } from "./inbox.js";
@@ -267,11 +267,11 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     return true;
   }
 
-  const detailsSection = url.pathname.match(/^\/admin\/details\/(about|delivery|messages|alerts)$/);
+  const detailsSection = url.pathname.match(/^\/admin\/details\/(about|delivery|messages|bouquets|alerts)$/);
   if (detailsSection && req.method === "POST") {
     const section = detailsSection[1];
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));
-    const parse = { about: parseSettingsForm, delivery: parseDeliveryForm, messages: parseMessagesForm, alerts: parseAlertsForm }[section];
+    const parse = { about: parseSettingsForm, delivery: parseDeliveryForm, messages: parseMessagesForm, bouquets: parseBouquetsForm, alerts: parseAlertsForm }[section];
     const { settings, errors } = parse(form, ctx.getSettings());
     if (errors.length) {
       details(400, { section, errors, formValues: settings });

@@ -141,7 +141,7 @@ See `DEPLOY.md`. Set `PUBLIC_URL` to your host's address so phone alerts link to
 
 ## Changing the shop's settings
 
-Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies and the quiet time after a reply. For products, copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
+Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies, **bouquets** and the quiet time after a reply. Each bouquet has a name, price and description, and optionally a photo link and web page: on Instagram, "Bouquets and prices" then sends a swipeable carousel of cards (up to 10), each with its photo and a **View bouquet** button that opens the page; WhatsApp gets the text list. Anything else can still be changed by copying the shop's settings out to a file, editing it, and copying it back, then restarting the server:
 
 ```bash
 npm run shop-settings -- export          # writes shop-settings.json (add --shop=2 for another shop)

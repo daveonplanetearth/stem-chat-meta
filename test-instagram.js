@@ -17,9 +17,10 @@ import {
   toInstagramMessages,
 } from "./instagram.js";
 import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest, resubscribeInstagram } from "./instagram-connect.js";
-import { menuMessage } from "./conversation.js";
+import { handleIncoming, menuMessage } from "./conversation.js";
 import { QUESTIONS, questionMessage } from "./questions.js";
 import { renderConnectPage } from "./connect-page.js";
+import { parseBouquetsForm, renderDetails } from "./details.js";
 import { checkInstagram } from "./instagram-check.js";
 import { pollInstagram } from "./instagram-poll.js";
 import { openShop } from "./shop-context.js";
@@ -583,6 +584,75 @@ await test("on start-up, each connected account is subscribed again; a refusal i
   } finally {
     console.log = quiet;
   }
+});
+
+// --- Bouquets as product cards ---
+
+const bouquets = [
+  { id: "spring", name: "Spring Garden", price: 45, description: "Tulips and ranunculus, hand-tied", image: "https://shop.example/spring.jpg", url: "https://shop.example/spring" },
+  { id: "roses", name: "Classic Red Roses", price: 60, description: null, image: null, url: null },
+];
+
+await test("Shop details: the Bouquets section saves names, prices, descriptions, photo links and web pages, and checks them", () => {
+  const form = (fields) => new URLSearchParams(fields);
+  const { settings: saved, errors } = parseBouquetsForm(
+    form({
+      bouquet_name_0: "Spring Garden", bouquet_price_0: "£45", bouquet_description_0: "Tulips", bouquet_image_0: "https://shop.example/spring.jpg", bouquet_url_0: "https://shop.example/spring",
+      bouquet_name_1: "", bouquet_price_1: "", // an empty row is left out
+      bouquet_name_2: "Roses", bouquet_price_2: "39.5",
+    }),
+    { ...settings, products: [{ id: "keep-me", name: "Roses", price: 30 }] }
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(saved.products, [
+    { id: "spring-garden", name: "Spring Garden", price: 45, description: "Tulips", image: "https://shop.example/spring.jpg", url: "https://shop.example/spring" },
+    { id: "keep-me", name: "Roses", price: 39.5, description: null, image: null, url: null },
+  ]);
+  const bad = parseBouquetsForm(form({ bouquet_price_0: "lots", bouquet_image_0: "http://shop.example/x.jpg", bouquet_url_0: "not a link" }), settings).errors.join(" ");
+  assert.match(bad, /give the bouquet a name/);
+  assert.match(bad, /enter the price in pounds/);
+  assert.match(bad, /photo link must be a full web address starting https/);
+  assert.match(bad, /web page must be a full web address starting https/);
+  const page = renderDetails({ settings: { ...settings, products: bouquets } });
+  assert.match(page, /<h2>Bouquets<\/h2>[\s\S]*value="Spring Garden"[\s\S]*value="https:\/\/shop\.example\/spring\.jpg"/);
+});
+
+await test("Bouquets and prices: Instagram gets a carousel of cards with photos and View bouquet buttons; the text list stays for WhatsApp", async () => {
+  const db = openDatabase(":memory:");
+  const store = db.forShop(db.createShop({ name: "Boulevard Florists", status: "live" }));
+  const [reply] = await handleIncoming({ message: { from: CUSTOMER, id: "m-p", type: "text", text: { body: "What bouquets do you have?" } }, contact: {}, settings: { ...settings, products: bouquets }, store });
+  assert.match(reply.body, /• Spring Garden: £45\n• Classic Red Roses: £60/, "the text for WhatsApp");
+  const [intro, cards, outro] = toInstagramMessages(reply);
+  assert.equal(intro.text, "Here are our most popular bouquets. Swipe to see them all:");
+  assert.deepEqual(cards.attachment.payload.elements, [
+    { title: "Spring Garden · £45", subtitle: "Tulips and ranunculus, hand-tied", image_url: "https://shop.example/spring.jpg", buttons: [{ type: "web_url", url: "https://shop.example/spring", title: "View bouquet" }] },
+    { title: "Classic Red Roses · £60" },
+  ]);
+  assert.equal(cards.attachment.payload.template_type, "generic");
+  assert.match(outro.text, /Reply with a bouquet's name/);
+
+  const [plain] = await handleIncoming({ message: { from: "ig-2", id: "m-q", type: "text", text: { body: "prices?" } }, contact: {}, settings: { ...settings, products: bouquets.map(({ image, url, ...p }) => p) }, store });
+  assert.equal(plain.cards, null, "no photos or pages: just the list");
+  const many = Array.from({ length: 12 }, (_, i) => ({ name: `B${i}`, price: 10, image: "https://x.example/i.jpg" }));
+  const [lots] = await handleIncoming({ message: { from: "ig-3", id: "m-r", type: "text", text: { body: "prices?" } }, contact: {}, settings: { ...settings, products: many }, store });
+  assert.equal(toInstagramMessages(lots)[1].attachment.payload.elements.length, 10, "Instagram's carousel holds 10");
+});
+
+await test("the cards are sent on Instagram and their echoes, which have no text, are recognised as ours", async () => {
+  const { ctx, store, client } = shopWithInstagram();
+  ctx.instagramShopFor(IG_ACCOUNT).saveSettings({ ...settings, products: bouquets });
+  await handleEvent(delivery(text("Bouquets and prices", { quick_reply: { payload: "products" } })), ctx);
+  const sent = client.calls.filter((c) => c[0] === "send").map((c) => c[3].message);
+  assert.equal(sent.length, 3);
+  assert.equal(sent[1].attachment.payload.elements[0].buttons[0].title, "View bouquet");
+  const saved = store.conversationMessages(CUSTOMER, 10).filter((m) => m.direction === "out");
+  assert.equal(saved[1].body, "🌸 Bouquet cards: Spring Garden · £45, Classic Red Roses · £60");
+
+  const echo = (message, id) => ({ sender: { id: IG_ACCOUNT }, recipient: { id: IGSID }, timestamp: Date.now(), message: { mid: id, is_echo: true, ...message } });
+  for (const [i, m] of sent.entries()) {
+    await handleEvent(delivery(echo(m.text ? { text: m.text } : { attachments: [{ type: "template", payload: {} }] }, `echo-${i}`)), ctx);
+  }
+  assert.equal(store.getState(CUSTOMER).handover_until, null, "the assistant's cards don't count as the team replying");
 });
 
 console.log(`\n${passed} tests passed`);

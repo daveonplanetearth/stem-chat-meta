@@ -141,9 +141,33 @@ function splitText(text) {
   return pieces.length ? pieces : [""];
 }
 
+const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+// Cards → Instagram's generic template: a carousel of up to 10, each with a photo, title, subtitle and a
+// View bouquet button that opens its web page.
+function carousel(items) {
+  return {
+    attachment: {
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: items.slice(0, 10).map((item) => ({
+          title: clip(item.title, 80),
+          ...(item.subtitle ? { subtitle: clip(item.subtitle, 80) } : {}),
+          ...(item.imageUrl ? { image_url: item.imageUrl } : {}),
+          ...(item.url ? { buttons: [{ type: "web_url", url: item.url, title: "View bouquet" }] } : {}),
+        })),
+      },
+    },
+  };
+}
+
 // Returns Instagram message objects to send in order, or null for kinds Instagram doesn't have
 // (Flows, WhatsApp templates) and photos (not sent to Instagram yet).
 export function toInstagramMessages(reply) {
+  if (reply.kind === "text" && reply.cards?.items?.length) {
+    return [{ text: reply.cards.intro }, carousel(reply.cards.items), ...(reply.cards.outro ? [{ text: reply.cards.outro }] : [])];
+  }
   const choices =
     reply.kind === "list" ? reply.sections.flatMap((s) => s.rows) : reply.kind === "buttons" ? reply.buttons : null;
   if (reply.kind !== "text" && !choices) return null;
@@ -197,7 +221,8 @@ export function readInstagramEvent(event) {
   const m = event.message;
 
   if (m?.is_echo) {
-    return { kind: "echo", to: instagramKey(event.recipient?.id), id: m.mid, body: m.text ?? (m.attachments?.length ? "📷 Photo" : null), at };
+    // text: exactly what was sent (to match our own messages); body: what the inbox shows.
+    return { kind: "echo", to: instagramKey(event.recipient?.id), id: m.mid, text: m.text ?? null, body: m.text ?? (m.attachments?.length ? "📷 Photo" : null), at };
   }
 
   const from = event.sender?.id ? instagramKey(event.sender.id) : null;
@@ -318,7 +343,7 @@ export function createInstagramSender({ store, igUserId, accessToken, client, no
 
     let firstId = null;
     for (const message of messages) {
-      expectEcho(igUserId, to, message.text);
+      expectEcho(igUserId, to, message.text ?? null);
       const sent = await client.send(igUserId, accessToken, { recipient: { id: igsidOf(to) }, message, ...tag });
       if (!sent.ok) {
         console.error(`Instagram send failed to ${to}: ${sent.error}`);
@@ -326,7 +351,9 @@ export function createInstagramSender({ store, igUserId, accessToken, client, no
       }
       const id = sent.data.message_id ?? `ig-out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       firstId ??= id;
-      store.saveMessage({ id, waId: to, direction: "out", type: reply.kind, body: message.text, sender: reply.sender ?? "assistant" });
+      const cards = message.attachment?.payload?.elements;
+      const body = message.text ?? (cards ? `🌸 Bouquet cards: ${cards.map((c) => c.title).join(", ")}` : null);
+      store.saveMessage({ id, waId: to, direction: "out", type: cards ? "cards" : reply.kind, body, sender: reply.sender ?? "assistant" });
     }
     console.log(`Sent ${reply.kind} to ${to} on Instagram${tag.tag ? " (Human Agent)" : ""}`);
     return { ok: true, id: firstId };

@@ -7,6 +7,8 @@
 //   { kind: "list", body, button, sections, footer? }   (tappable menu, up to 10 rows)
 //   { kind: "buttons", body, buttons: [{ id, title }] } (up to 3 reply buttons)
 //   { kind: "flow", body, cta, flowId, screen, token, mode }  (opens a WhatsApp Flow form)
+// A text message may also carry cards: { intro, items: [{ title, subtitle, imageUrl, url }], outro },
+// which Instagram shows as a swipeable carousel of product cards; WhatsApp sends the text instead.
 // Wedding and funeral enquiries open the shop's Flow if it has one, or else are asked one question
 // at a time in the chat (questions.js).
 // Messages with `to: "florist"` go to the florist's phone instead of the customer (see florist.js).
@@ -106,6 +108,21 @@ function inHandover(state, now) {
 // Link to this customer's conversation in the inbox, if the public address is known.
 function inboxLink(options, waId) {
   return options.publicUrl ? `${options.publicUrl.replace(/\/$/, "")}/admin/inbox/${waId}` : null;
+}
+
+// The shop's bouquets as cards (shown on Instagram), if any has a photo or a web page to show.
+function bouquetCards(products = [], outro) {
+  if (!products.some((p) => p.image || p.url)) return null;
+  return {
+    intro: "Here are our most popular bouquets. Swipe to see them all:",
+    items: products.slice(0, 10).map((p) => ({
+      title: `${p.name} · ${formatPrice(p.price)}`,
+      subtitle: p.description ?? null,
+      imageUrl: p.image ?? null,
+      url: p.url ?? null,
+    })),
+    outro,
+  };
 }
 
 // After a Flow is sent or the questions are answered.
@@ -210,12 +227,12 @@ async function replyToChoice(id, ctx) {
           },
         ];
       }
+      const outro = "Reply with a bouquet's name to ask about it, or send your postcode to check delivery.";
       return [
         {
           kind: "text",
-          body:
-            `Here are our most popular bouquets:\n${lines.join("\n")}\n\n` +
-            "Reply with a bouquet's name to ask about it, or send your postcode to check delivery.",
+          body: `Here are our most popular bouquets:\n${lines.join("\n")}\n\n${outro}`,
+          cards: bouquetCards(settings.products, outro),
         },
       ];
     }

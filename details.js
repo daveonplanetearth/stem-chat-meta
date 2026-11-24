@@ -3,6 +3,8 @@
 //   about     name, town, address, reply time and opening hours (parseSettingsForm in admin.js)
 //   delivery  delivery areas: postcode areas, charge and same-day cut-off per area
 //   messages  greeting, what the assistant must never say, and the inbox's quick replies
+//   bouquets  the bouquets the assistant offers: name, price, description, and a photo and web page for
+//             Instagram's product cards (instagram.js)
 //   alerts    how long the assistant stays quiet after a reply (the florist's own alert mobile was
 //             taken off the form; a number already saved still gets alerts, see florist.js)
 
@@ -11,8 +13,10 @@ import { adminHeader, esc, footer, page, PRODUCT } from "./layout.js";
 
 export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 export const REPLY_TIMES = ["within 15 minutes", "within 30 minutes", "within an hour", "within 2 hours", "the same day"];
-export const SECTIONS = ["about", "delivery", "messages", "alerts"];
+export const SECTIONS = ["about", "delivery", "messages", "bouquets", "alerts"];
 const MAX_ZONES = 8;
+// Instagram shows up to 10 cards in a carousel.
+export const MAX_BOUQUETS = 10;
 const OUTCODE = /^[A-Z]{1,2}\d[A-Z\d]?$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -53,6 +57,55 @@ export function parseDeliveryForm(form, current) {
     }
   }
   return { settings: { ...structuredClone(current), deliveryZones: zones }, errors };
+}
+
+// A link the florist pastes: must be a full https address.
+function webLink(text) {
+  if (!text) return { value: null };
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" || text.length > 500) return { error: true };
+    return { value: url.toString() };
+  } catch {
+    return { error: true };
+  }
+}
+
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "bouquet";
+
+export function parseBouquetsForm(form, current) {
+  const errors = [];
+  const products = [];
+  for (let i = 0; i < MAX_BOUQUETS; i++) {
+    const field = (name) => String(form.get(`bouquet_${name}_${i}`) ?? "").trim();
+    const name = field("name");
+    const priceText = field("price").replace(/^£/, "");
+    const description = field("description");
+    const imageText = field("image");
+    const urlText = field("url");
+    if (!name && !priceText && !description && !imageText && !urlText) continue;
+
+    const label = name || `Bouquet ${products.length + 1}`;
+    const price = Number(priceText);
+    if (!name) errors.push(`${label}: give the bouquet a name.`);
+    if (name.length > 60) errors.push(`${label}: the name can be up to 60 characters.`);
+    if (priceText === "" || !Number.isFinite(price) || price < 0 || price > 10000) errors.push(`${label}: enter the price in pounds, e.g. 45 or 39.50.`);
+    if (description.length > 200) errors.push(`${label}: the description can be up to 200 characters.`);
+    const image = webLink(imageText);
+    const url = webLink(urlText);
+    if (image.error) errors.push(`${label}: the photo link must be a full web address starting https://`);
+    if (url.error) errors.push(`${label}: the web page must be a full web address starting https://`);
+    const existing = (current.products ?? []).find((p) => p.name === name);
+    products.push({
+      id: existing?.id ?? slug(name),
+      name,
+      price: Math.round(price * 100) / 100,
+      description: description || null,
+      image: image.value,
+      url: url.value,
+    });
+  }
+  return { settings: { ...structuredClone(current), products }, errors };
 }
 
 export function parseMessagesForm(form, current) {
@@ -158,6 +211,32 @@ function messagesSection(s) {
     <textarea id="quickReplies" name="quickReplies" rows="5">${esc((s.quickReplies ?? []).join("\n"))}</textarea>`;
 }
 
+function bouquetsSection(s) {
+  const products = s.products ?? [];
+  const rows = Array.from({ length: Math.min(MAX_BOUQUETS, Math.max(products.length + 1, 2)) }, (_, i) => products[i] ?? {});
+  return `<p class="muted">The assistant offers these when a customer asks about bouquets and prices. On Instagram each one is
+      shown as a card with its photo and a <strong>View bouquet</strong> button that opens its web page. Leave a row empty to remove it.</p>
+    <div class="zones">${rows
+      .map(
+        (p, i) => `<fieldset class="zone"><legend>Bouquet ${i + 1}</legend>
+        <div class="grid">
+          <div><label for="bouquet_name_${i}">Name</label>
+            <input id="bouquet_name_${i}" name="bouquet_name_${i}" type="text" maxlength="60" value="${esc(p.name ?? "")}" placeholder="e.g. Spring Garden"></div>
+          <div><label for="bouquet_price_${i}">Price (£)</label>
+            <input id="bouquet_price_${i}" name="bouquet_price_${i}" type="text" inputmode="decimal" value="${p.price === undefined ? "" : esc(Number(p.price).toFixed(2))}" placeholder="45.00"></div>
+        </div>
+        <label for="bouquet_description_${i}">Description</label>
+        <input id="bouquet_description_${i}" name="bouquet_description_${i}" type="text" maxlength="200" value="${esc(p.description ?? "")}" placeholder="e.g. Tulips and ranunculus, hand-tied">
+        <label for="bouquet_image_${i}">Photo link</label>
+        <input id="bouquet_image_${i}" name="bouquet_image_${i}" type="url" value="${esc(p.image ?? "")}" placeholder="https://yourshop.co.uk/photos/spring-garden.jpg">
+        <label for="bouquet_url_${i}">Web page</label>
+        <input id="bouquet_url_${i}" name="bouquet_url_${i}" type="url" value="${esc(p.url ?? "")}" placeholder="https://yourshop.co.uk/bouquets/spring-garden">
+        <p class="muted">The photo link must open the picture itself (it usually ends .jpg or .png). Without a photo the bouquet is still listed in the chat.</p>
+      </fieldset>`
+      )
+      .join("")}</div>`;
+}
+
 function alertsSection(s) {
   return `<label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
     <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 24)}">
@@ -168,13 +247,14 @@ const TITLES = {
   about: "About the shop and opening hours",
   delivery: "Delivery areas",
   messages: "What the assistant says",
+  bouquets: "Bouquets",
   alerts: "Quiet time after you reply",
 };
 
 // errors and formValues belong to `section` (the one just submitted), so its typing isn't lost.
 export function renderDetails({ settings, section = null, errors = [], formValues = null, notice = null, waiting = 0, account = null, complete = false }) {
   const values = (name) => (name === section && formValues ? formValues : settings);
-  const builders = { about: aboutSection, delivery: deliverySection, messages: messagesSection, alerts: alertsSection };
+  const builders = { about: aboutSection, delivery: deliverySection, messages: messagesSection, bouquets: bouquetsSection, alerts: alertsSection };
   const cards = SECTIONS.map((name) => {
     const errorHtml =
       name === section && errors.length

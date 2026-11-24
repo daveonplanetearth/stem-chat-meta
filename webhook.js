@@ -164,7 +164,7 @@ async function handleInstagramEvent(event, shop) {
   // A message the shop's account sent. Stem Chat's own are expected (or already saved); anything
   // else was typed in the Instagram app, so it counts as the team replying.
   if (read.kind === "echo") {
-    if (claimEcho(shop.instagramAccountId, read.to, read.body)) return;
+    if (claimEcho(shop.instagramAccountId, read.to, read.text)) return;
     const echo = { id: read.id, to: read.to, timestamp: read.at.getTime() / 1000, type: "text", text: { body: read.body } }; // Instagram times are in milliseconds
     if (recordAppEcho(store, echo, new Date(), shop.getSettings())) console.log(`Team replied to ${read.to} from the Instagram app`);
     return;
