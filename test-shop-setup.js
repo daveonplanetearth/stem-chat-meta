@@ -98,11 +98,11 @@ await test("a draft left by an earlier run is uploaded again and published, not 
 });
 
 await test("templates already on the account in this language aren't submitted again", async () => {
-  const account = fakeAccount({ templates: [{ name: "customer_follow_up", language: "en_GB" }, { name: "order_ready", language: "en_US" }] });
+  const account = fakeAccount({ templates: [{ name: "customer_follow_up", language: "en_GB" }, { name: "florist_enquiry_alert", language: "en_US" }] });
   await run(account);
   const submitted = account.calls.filter((c) => c[0] === "createTemplate").map((c) => c[1]);
   assert.ok(!submitted.includes("customer_follow_up"));
-  assert.ok(submitted.includes("order_ready"), "a different language doesn't count");
+  assert.ok(submitted.includes("florist_enquiry_alert"), "a different language doesn't count");
 });
 
 await test("Meta refusing a Flow or a template keeps what was made; only templates are an error, as Flows are optional", async () => {
@@ -113,12 +113,12 @@ await test("Meta refusing a Flow or a template keeps what was made; only templat
   assert.equal(flowResult.error, undefined, "the chat asks the questions instead");
   assert.deepEqual(flowResult.templateNames, allTemplateNames, "templates are still done");
 
-  const badTemplate = fakeAccount({ fail: { createTemplate: { order_ready: no("Invalid parameter (code 100)") } } });
+  const badTemplate = fakeAccount({ fail: { createTemplate: { florist_enquiry_alert: no("Invalid parameter (code 100)") } } });
   const templateResult = await run(badTemplate);
   assert.deepEqual(templateResult.flowIds, { wedding: "flow-1", funeral: "flow-2" });
-  assert.equal(templateResult.templateNames.orderReady, undefined);
+  assert.equal(templateResult.templateNames.floristAlert, undefined);
   assert.equal(templateResult.templateNames.customerFollowUp, "customer_follow_up");
-  assert.match(templateResult.error, /order_ready: Invalid parameter/);
+  assert.match(templateResult.error, /florist_enquiry_alert: Invalid parameter/);
   assert.equal(templateResult.flowProblems, undefined);
 });
 

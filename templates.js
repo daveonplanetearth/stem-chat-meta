@@ -2,6 +2,8 @@
 // since that person last messaged the shop). Created on the shop's WhatsApp account when it connects
 // (shop-setup.js), or with `npm run setup -- templates`; Meta approves them, usually within hours.
 // key: where the app keeps the template's name (the connection's templateNames).
+// Only templates Stem Chat actually sends are created: Meta reviews each one, and an unused one is
+// only something more to go wrong. (Order ready and delivery confirmation were dropped for that reason.)
 
 export const TEMPLATES = [
   {
@@ -16,20 +18,6 @@ export const TEMPLATES = [
     name: "customer_follow_up",
     category: "UTILITY",
     text: "Hi {{1}}, it's {{2}}. Thanks for your enquiry. Just reply to this message and we'll carry on where we left off.",
-    example: (shopName) => ["Emma", shopName],
-  },
-  {
-    key: "orderReady",
-    name: "order_ready",
-    category: "UTILITY",
-    text: "Hi {{1}}, your order from {{2}} is ready to collect. Reply to this message if you have any questions.",
-    example: (shopName) => ["Emma", shopName],
-  },
-  {
-    key: "deliveryConfirmation",
-    name: "delivery_confirmation",
-    category: "UTILITY",
-    text: "Hi {{1}}, your flowers from {{2}} have been delivered. Thank you for ordering with us.",
     example: (shopName) => ["Emma", shopName],
   },
 ];
