@@ -22,7 +22,7 @@
   const drafts = {};
 
   function waIdFromPath() {
-    const m = location.pathname.match(/^\/admin\/inbox\/(\d{6,15})$/);
+    const m = location.pathname.match(/^\/admin\/inbox\/(\d{6,15}|ig-\d{1,30})$/);
     return m ? m[1] : null;
   }
 
@@ -97,12 +97,16 @@
   function windowLabel(w) {
     if (!w.open) return "Reply window closed";
     const h = Math.floor(w.remainingMinutes / 60);
+    if (h >= 48) return Math.floor(h / 24) + " days left to reply";
     return h >= 1 ? h + "h left to reply" : w.remainingMinutes + " min left to reply";
   }
 
-  function senderName(m, customerName) {
+  function senderName(m, customerName, channel) {
     if (m.sender === "customer") return customerName.split(" ")[0];
-    if (m.sender === "team") return m.origin === "app" ? "You, from the WhatsApp Business app" : "You";
+    if (m.sender === "team") {
+      if (m.origin !== "app") return "You";
+      return channel === "instagram" ? "You, from the Instagram app" : "You, from the WhatsApp Business app";
+    }
     if (m.sender === "florist") return "Florist";
     return "Assistant";
   }
@@ -201,6 +205,7 @@
           el(
             "span",
             { class: "tags" },
+            c.channel === "instagram" ? el("span", { class: "pill ig" }, "Instagram") : null,
             c.newCustomer ? el("span", { class: "pill new" }, "New customer") : null,
             c.needsReply ? el("span", { class: "pill off" }, "Waiting " + waitLabel(c.waitingMinutes)) : null,
             c.typeLabel && c.type !== "general" ? el("span", { class: "pill tag" }, c.typeLabel) : null
@@ -292,7 +297,7 @@
               })
             : null,
           text ? el("div", null, text) : null,
-          el("div", { class: "meta" }, senderName(m, d.customer.name) + " · " + clockLabel(m.at) + originNote(m))
+          el("div", { class: "meta" }, senderName(m, d.customer.name, d.customer.channel) + " · " + clockLabel(m.at) + originNote(m))
         )
       );
     }
@@ -355,6 +360,14 @@
         sendReply();
       },
     });
+
+    if (!d.window.open && d.customer.channel === "instagram") {
+      form.append(
+        el("p", { class: "muted small" }, "It's been more than 7 days since this customer last messaged, so Instagram doesn't allow a reply until they message again."),
+        el("div", { class: "compose-status muted small", id: "compose-status", role: "status" })
+      );
+      return form;
+    }
 
     if (!d.window.open) {
       form.append(
@@ -429,7 +442,9 @@
       el(
         "div",
         { class: "compose-row" },
-        el("button", { type: "button", class: "secondary", "aria-label": "Send a photo", title: "Send a photo", onclick: () => fileInput.click() }, "📷"),
+        d.customer.channel === "instagram"
+          ? null
+          : el("button", { type: "button", class: "secondary", "aria-label": "Send a photo", title: "Send a photo", onclick: () => fileInput.click() }, "📷"),
         textarea,
         fileInput,
         el("button", { type: "submit", id: "send" }, "Send")

@@ -18,13 +18,28 @@
 import fs from "node:fs";
 import { TYPE_LABELS, describeEnquiry } from "./flows.js";
 import { formatPhone } from "./florist.js";
+import { instagramWindow, isInstagramKey } from "./instagram.js";
 import { PRODUCT, adminHeader, esc, page } from "./layout.js";
 import { quietUntil } from "./time.js";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const WA_ID = /^\d{6,15}$/;
+// A customer: a WhatsApp number, or "ig-" and an Instagram-scoped ID.
+const WA_ID = /^(\d{6,15}|ig-\d{1,30})$/;
+const KEY = "(\\d{6,15}|ig-\\d{1,30})";
+
+// How the inbox names a customer and which channel they're on.
+function who(waId, name, username) {
+  if (isInstagramKey(waId)) {
+    const handle = username ? `@${username}` : "Instagram customer";
+    return { channel: "instagram", name: name ?? handle, phone: handle };
+  }
+  return { channel: "whatsapp", name: name ?? formatPhone(waId), phone: formatPhone(waId) };
+}
+
+// The reply window for the customer's channel: WhatsApp's 24 hours, or Instagram's 7 days for people.
+const windowFor = (waId, lastInbound, now) => (isInstagramKey(waId) ? instagramWindow(lastInbound, now) : windowInfo(lastInbound, now));
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // WhatsApp's limit for images
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const CLIENT_SCRIPT = fs.readFileSync(new URL("./inbox-client.js", import.meta.url), "utf8");
@@ -53,8 +68,7 @@ export function conversationList(store, { now = new Date(), floristId = "", days
   const rows = store.conversationList({ since: new Date(now.getTime() - days * DAY), excludeWaId: floristId, limit });
   return rows.map((r) => ({
     waId: r.wa_id,
-    name: r.name ?? formatPhone(r.wa_id),
-    phone: formatPhone(r.wa_id),
+    ...who(r.wa_id, r.name, r.username),
     lastAt: r.last_at,
     // For conversations waiting on the team, show what the customer said, not the assistant's reply.
     preview: r.waiting_since ? preview(r.last_in_type, r.last_in_body) : preview(r.last_type, r.last_body),
@@ -63,7 +77,7 @@ export function conversationList(store, { now = new Date(), floristId = "", days
     waitingMinutes: r.waiting_since ? Math.max(0, Math.round((now - new Date(r.waiting_since)) / MINUTE)) : null,
     type: r.latest_type ?? null,
     typeLabel: TYPE_LABELS[r.latest_type] ?? null,
-    window: windowInfo(r.last_in, now),
+    window: windowFor(r.wa_id, r.last_in, now),
     assistantPaused: Boolean(r.handover_until) && now < new Date(r.handover_until),
     // First messaged the shop in the last 3 days (past chats imported from the WhatsApp Business app
     // count, so a regular from before Stem Chat isn't new). Highlighted until the team replies.
@@ -87,7 +101,7 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
   const needsReply = store.openEnquiries().some((e) => e.wa_id === waId);
 
   return {
-    customer: { waId, name: name ?? formatPhone(waId), phone: formatPhone(waId) },
+    customer: { waId, ...who(waId, name, store.customerProfile(waId)?.username) },
     messages: messages.map((m) => ({
       id: m.id,
       at: m.created_at,
@@ -107,7 +121,7 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
         }
       : null,
     needsReply,
-    window: windowInfo(store.lastInboundAt(waId), now),
+    window: windowFor(waId, store.lastInboundAt(waId), now),
     assistantPaused: Boolean(state.handover_until) && now < new Date(state.handover_until),
   };
 }
@@ -158,6 +172,7 @@ const INBOX_STYLE = `
   .conv.new { background:var(--ok-bg); box-shadow:inset 4px 0 0 var(--stem); }
   .conv.new .name { color:var(--stem); }
   .pill.new { background:var(--stem); color:var(--card); }
+  .pill.ig { background:var(--petal-bg); color:var(--rose); }
   .conv[aria-current=true] { background:var(--petal-bg); box-shadow:inset 4px 0 0 var(--rose); }
   .conv .row1 { display:flex; justify-content:space-between; gap:8px; }
   .conv .name { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -237,14 +252,15 @@ export function renderInboxPage({ settings, waiting, followUp, selected, account
 // --- Routes ---
 
 const ERRORS = {
-  window_closed: "This customer last messaged more than 24 hours ago, so WhatsApp only allows the follow-up message.",
+  window_closed: "This customer last messaged too long ago to reply: more than 24 hours on WhatsApp (use the follow-up message), or 7 days on Instagram.",
+  not_on_instagram: "That can't be sent on Instagram yet.",
   empty: "Type a message first.",
   too_long: "That message is too long.",
   bad_photo: "Please choose a JPEG or PNG photo.",
   photo_too_big: "That photo is too big. WhatsApp allows up to 5 MB.",
   no_template: "The follow-up template isn't set up yet (CUSTOMER_FOLLOWUP_TEMPLATE).",
   not_found: "Conversation not found.",
-  send_failed: "WhatsApp didn't accept the message. Check the server log for details.",
+  send_failed: "WhatsApp or Instagram didn't accept the message. Check the server log for details.",
   forbidden: "Not allowed.",
   too_large: "That's too large to send.",
 };
@@ -279,7 +295,7 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     res.end(CLIENT_SCRIPT);
     return true;
   }
-  const pageMatch = p.match(/^\/admin\/inbox(?:\/(\d{6,15}))?$/);
+  const pageMatch = p.match(new RegExp(`^/admin/inbox(?:/${KEY})?$`));
   if (req.method === "GET" && pageMatch) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" });
     res.end(
@@ -318,7 +334,7 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     });
   }
 
-  const match = p.match(/^\/admin\/api\/conversations\/(\d{6,15})(?:\/([a-z-]+))?$/);
+  const match = p.match(new RegExp(`^/admin/api/conversations/${KEY}(?:/([a-z-]+))?$`));
   if (!match || !WA_ID.test(match[1])) return fail(404, "not_found");
   const [, waId, action] = match;
 
@@ -360,6 +376,7 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     }
 
     case "photo": {
+      if (isInstagramKey(waId)) return fail(400, "not_on_instagram");
       const mimeType = String(body.mimeType ?? "");
       if (!["image/jpeg", "image/png"].includes(mimeType) || typeof body.data !== "string") return fail(400, "bad_photo");
       const bytes = Buffer.from(body.data, "base64");
@@ -381,6 +398,7 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     }
 
     case "follow-up": {
+      if (isInstagramKey(waId)) return fail(400, "not_on_instagram");
       if (!ctx.followUpTemplate) return fail(400, "no_template");
       const result = await ctx.sendToCustomer(waId, {
         kind: "template",

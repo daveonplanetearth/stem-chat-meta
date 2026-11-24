@@ -70,7 +70,10 @@ export function openDatabase(dbPath = "data/florist.db") {
       INSERT INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (shop_id, wa_id) DO UPDATE SET name = COALESCE(excluded.name, customers.name), last_seen = excluded.last_seen
     `),
-    getCustomer: db.prepare(`SELECT wa_id, name FROM customers WHERE shop_id = ? AND wa_id = ?`),
+    getCustomer: db.prepare(`SELECT wa_id, name, channel, username FROM customers WHERE shop_id = ? AND wa_id = ?`),
+    setCustomerProfile: db.prepare(`
+      UPDATE customers SET channel = ?, username = COALESCE(?, username), name = COALESCE(?, name) WHERE shop_id = ? AND wa_id = ?
+    `),
     ensureCustomer: db.prepare(
       `INSERT OR IGNORE INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, NULL, ?, ?)`
     ),
@@ -78,6 +81,7 @@ export function openDatabase(dbPath = "data/florist.db") {
       INSERT INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (shop_id, wa_id) DO UPDATE SET name = excluded.name
     `),
+    updateMessageBody: db.prepare(`UPDATE messages SET body = ? WHERE shop_id = ? AND id = ?`),
     saveMessage: db.prepare(`
       INSERT OR IGNORE INTO messages (shop_id, id, wa_id, direction, type, body, created_at, sender, media_id, origin)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -91,7 +95,7 @@ export function openDatabase(dbPath = "data/florist.db") {
     ),
     conversationList: db.prepare(`
       SELECT * FROM (
-        SELECT c.wa_id, c.name,
+        SELECT c.wa_id, c.name, c.channel, c.username,
           (SELECT MAX(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id) AS last_at,
           (SELECT MAX(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.direction = 'in') AS last_in,
           (SELECT body FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_body,
@@ -203,6 +207,27 @@ export function openDatabase(dbPath = "data/florist.db") {
     earlierConnection: db.prepare(
       `SELECT id FROM whatsapp_connections WHERE phone_number_id = ? AND status = 'disconnected' AND connected_at < ? LIMIT 1`
     ),
+    saveInstagramConnection: db.prepare(`
+      INSERT INTO instagram_connections
+        (shop_id, ig_user_id, username, name, profile_picture_url, token_encrypted, key_id, token_expires_at, token_refreshed_at, connected_at,
+         client_business_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    activeInstagram: db.prepare(`SELECT * FROM instagram_connections WHERE shop_id = ? AND status = 'active'`),
+    instagramForAccount: db.prepare(`SELECT * FROM instagram_connections WHERE ig_user_id = ? AND status = 'active'`),
+    activeInstagrams: db.prepare(`SELECT * FROM instagram_connections WHERE status = 'active' ORDER BY id`),
+    setInstagramToken: db.prepare(`
+      UPDATE instagram_connections SET token_encrypted = ?, key_id = ?, token_expires_at = ?, token_refreshed_at = ?
+      WHERE shop_id = ? AND status = 'active'
+    `),
+    setInstagramProblem: db.prepare(`
+      UPDATE instagram_connections SET health = ?, problem = ?, problem_at = ? WHERE shop_id = ? AND status = 'active'
+    `),
+    touchInstagramWebhook: db.prepare(`UPDATE instagram_connections SET last_webhook_at = ? WHERE ig_user_id = ? AND status = 'active'`),
+    disconnectInstagram: db.prepare(`
+      UPDATE instagram_connections SET status = 'disconnected', disconnected_at = ?, token_encrypted = NULL, key_id = NULL
+      WHERE shop_id = ? AND status = 'active'
+    `),
     connectionForNumber: db.prepare(
       `SELECT * FROM whatsapp_connections WHERE phone_number_id = ? AND status = 'active'`
     ),
@@ -345,8 +370,23 @@ export function openDatabase(dbPath = "data/florist.db") {
         statements.upsertCustomer.run(shopId, waId, name ?? null, iso, iso);
       },
 
+      updateMessageBody(id, body) {
+        statements.updateMessageBody.run(body, shopId, id);
+      },
+
       customerName(waId) {
         return statements.getCustomer.get(shopId, waId)?.name ?? null;
+      },
+
+      // { name, channel, username } for a known customer, or null.
+      customerProfile(waId) {
+        const row = statements.getCustomer.get(shopId, waId);
+        return row ? { name: row.name ?? null, channel: row.channel ?? "whatsapp", username: row.username ?? null } : null;
+      },
+
+      // An Instagram customer's channel, handle and display name (the customer must exist).
+      setCustomerProfile(waId, { channel = "whatsapp", username = null, name = null } = {}) {
+        statements.setCustomerProfile.run(channel, username, name, shopId, waId);
       },
 
       // Makes sure the customer exists (for imported history), without changing anything about them.
@@ -618,13 +658,13 @@ export function openDatabase(dbPath = "data/florist.db") {
       return Number(result.lastInsertRowid);
     },
 
-    // The shop's active connection, with flowIds and templateNames read back as objects, or null.
     // Was this number connected to Stem Chat before (and since disconnected)? Then Meta has already
     // sent its contacts and past chats once.
     wasConnectedBefore(phoneNumberId, before) {
       return Boolean(statements.earlierConnection.get(phoneNumberId, before));
     },
 
+    // The shop's active connection, with flowIds and templateNames read back as objects, or null.
     activeConnection(shopId) {
       return toConnection(statements.activeConnection.get(shopId));
     },
@@ -637,6 +677,50 @@ export function openDatabase(dbPath = "data/florist.db") {
     // Marks the shop's connection disconnected and deletes its token.
     disconnect(shopId, at = new Date()) {
       return Number(statements.disconnect.run(at.toISOString(), shopId).changes) > 0;
+    },
+
+    // --- Instagram connections (instagram.js, instagram-connect.js) ---
+
+    // Throws if the shop already has an active Instagram account, or the account is active for another shop.
+    saveInstagramConnection({
+      shopId, igUserId, username = null, name = null, profilePictureUrl = null, tokenEncrypted, keyId,
+      tokenExpiresAt = null, clientBusinessId = null, at = new Date(),
+    }) {
+      const result = statements.saveInstagramConnection.run(
+        shopId, String(igUserId), username, name, profilePictureUrl, tokenEncrypted, keyId,
+        tokenExpiresAt?.toISOString() ?? null, at.toISOString(), at.toISOString(), clientBusinessId
+      );
+      return Number(result.lastInsertRowid);
+    },
+
+    activeInstagram(shopId) {
+      return statements.activeInstagram.get(shopId) ?? null;
+    },
+
+    // Which shop an Instagram webhook is for, from the account ID Meta sends.
+    instagramForAccount(igUserId) {
+      return statements.instagramForAccount.get(String(igUserId)) ?? null;
+    },
+
+    activeInstagrams() {
+      return statements.activeInstagrams.all();
+    },
+
+    setInstagramToken(shopId, { tokenEncrypted, keyId, expiresAt = null, at = new Date() }) {
+      statements.setInstagramToken.run(tokenEncrypted, keyId, expiresAt?.toISOString() ?? null, at.toISOString(), shopId);
+    },
+
+    // health "red" stops sending until the account is reconnected; problem says why.
+    setInstagramProblem(shopId, { health = "red", problem = null, at = new Date() } = {}) {
+      statements.setInstagramProblem.run(health, problem, problem ? at.toISOString() : null, shopId);
+    },
+
+    touchInstagramWebhook(igUserId, at = new Date()) {
+      statements.touchInstagramWebhook.run(at.toISOString(), String(igUserId));
+    },
+
+    disconnectInstagram(shopId, at = new Date()) {
+      return Number(statements.disconnectInstagram.run(at.toISOString(), shopId).changes) > 0;
     },
 
     setShopStatus(shopId, status) {

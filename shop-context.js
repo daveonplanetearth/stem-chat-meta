@@ -1,12 +1,15 @@
 // Everything one shop needs to handle its messages, built from the database: its store and
-// settings, its WhatsApp number and decrypted token, its florist phone, Flows and templates,
-// and a sender that uses them. The webhook, scheduler and Admin Console all work through this.
+// settings, its WhatsApp number and Instagram account with their decrypted tokens, its florist
+// phone, Flows and templates, and a sender that uses them (each message goes out on its customer's
+// channel). The webhook, scheduler and Admin Console all work through this.
 
+import { createInstagramSender, isInstagramKey } from "./instagram.js";
 import { decryptToken } from "./tokens.js";
 import { createSender } from "./whatsapp.js";
 
 // config: app-wide settings from the environment (graphVersion, flowMode, templateLanguage,
-// greetingGapHours, allowReset, nudgeAfterMinutes, publicUrl).
+// greetingGapHours, allowReset, nudgeAfterMinutes, publicUrl), and instagram: the Instagram client
+// (instagram.js), or null if Instagram isn't set up on this server.
 // keys: from parseTokenKeys, or null. fetch: replaceable in tests.
 export function openShop({ database, shopId, keys, config, fetch = globalThis.fetch }) {
   const store = database.forShop(shopId);
@@ -33,7 +36,29 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
   const templateNames = connection?.templateNames ?? {};
   const floristId = String(settings.floristAlertPhone ?? "").replace(/\D/g, "");
 
-  const { sendOutgoing, fetchMedia, uploadMedia } = createSender({
+  // The shop's Instagram account, if connected. Its token is bound to "instagram:<shop ID>".
+  const instagram = database.activeInstagram(shopId);
+  let instagramToken = null;
+  let instagramProblem = null;
+  if (instagram?.health === "red") {
+    instagramProblem = `Shop ${shopId}'s Instagram is disconnected (${instagram.problem ?? "unknown reason"})`;
+  } else if (instagram?.token_encrypted) {
+    try {
+      if (!keys) throw new Error("TOKEN_KEYS isn't set");
+      instagramToken = decryptToken({ tokenEncrypted: instagram.token_encrypted, keyId: instagram.key_id }, keys, `instagram:${shopId}`);
+    } catch (err) {
+      instagramProblem = `Shop ${shopId} can't send on Instagram: ${err.message}`;
+      console.error(instagramProblem);
+    }
+  }
+  const instagramSender = createInstagramSender({
+    store,
+    igUserId: instagram?.ig_user_id ?? null,
+    accessToken: instagramToken,
+    client: config.instagram ?? null,
+  });
+
+  const whatsapp = createSender({
     store,
     phoneNumberId,
     accessToken,
@@ -43,12 +68,22 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
     graphVersion: config.graphVersion,
     fetch,
   });
+  const { fetchMedia, uploadMedia } = whatsapp;
+  // Each message goes out on its customer's channel: "ig-" customers on Instagram, the rest on WhatsApp.
+  const sendOutgoing = (reply, defaultTo) => {
+    const to = reply.to ?? defaultTo;
+    return isInstagramKey(to) ? instagramSender.sendOutgoing(reply, to) : whatsapp.sendOutgoing(reply, defaultTo);
+  };
 
   return {
     shopId,
     store,
     connected: Boolean(phoneNumberId && accessToken),
     problem,
+    instagramAccountId: instagram?.ig_user_id ?? null,
+    instagramConnected: Boolean(instagram && instagramToken),
+    instagramProblem,
+    instagramProfile: instagramSender.profile,
     phoneNumberId,
     shopNumber: connection?.display_number ?? "",
     flowIds,

@@ -23,6 +23,8 @@ import { createMetaClient } from "./meta.js";
 import { createSetupJob } from "./setup-job.js";
 import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js";
 import { isOpenNow } from "./hours.js";
+import { createInstagramClient } from "./instagram.js";
+import { checkInstagramTokens, handleInstagramConnect } from "./instagram-connect.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
 import { newShopSettings } from "./shop-defaults.js";
@@ -53,6 +55,7 @@ const {
   EMBEDDED_SIGNUP_EXTRAS = "",
   TERMS_VERSION = "",
   NODE_ENV = "",
+  INSTAGRAM_CONFIG_ID = "",
 } = process.env;
 
 for (const [name, value] of Object.entries({ VERIFY_TOKEN, APP_SECRET })) {
@@ -103,8 +106,12 @@ try {
   process.exit(1);
 }
 
+// Instagram direct messages (Unified Login, with the same Meta app as WhatsApp), if its configuration is set.
+const instagramClient = createInstagramClient({ appId: META_APP_ID, appSecret: APP_SECRET, configId: INSTAGRAM_CONFIG_ID, graphVersion: GRAPH_VERSION });
+
 // Each shop's store, settings, number, token and sender, built from the database when first needed.
 const config = {
+  instagram: instagramClient.configured ? instagramClient : null,
   graphVersion: GRAPH_VERSION,
   flowMode: FLOW_MODE,
   templateLanguage: TEMPLATE_LANGUAGE,
@@ -212,6 +219,28 @@ async function runChecks() {
 }
 setInterval(runChecks, Number(CHECK_EVERY_MINUTES) * 60 * 1000).unref();
 
+// Connecting Instagram, and a daily check on tokens that expire (instagram-connect.js).
+const instagramContext = {
+  database,
+  keys,
+  client: instagramClient,
+  appSecret: APP_SECRET,
+  publicUrl: PUBLIC_URL || null,
+  alert: alertDavid,
+  onChanged: (id) => shops.delete(id),
+};
+function checkTokens() {
+  try {
+    checkInstagramTokens(instagramContext);
+  } catch (err) {
+    console.error("Instagram token check failed:", err);
+  }
+}
+checkTokens();
+setInterval(checkTokens, DAY).unref();
+const isInstagramPath = (p) =>
+  p === "/api/instagram/connect" || p === "/api/instagram/disconnect" || p === "/connect/instagram/callback" || p.startsWith("/instagram/");
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -240,6 +269,22 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (await handleAccount({ req, res, url, readBody, ctx: { auth, database, secure: isSecure, clientIp } })) return;
+
+    if (isInstagramPath(url.pathname)) {
+      // Meta's deauthorize and data-deletion callbacks (/instagram/...) are checked by their signature;
+      // connecting and disconnecting need the shop's owner (or the super-admin) signed in.
+      let signedIn = null;
+      if (!url.pathname.startsWith("/instagram/")) {
+        const account = requireAccount({ req, res, url, auth, secure: isSecure(req) });
+        if (!account) return;
+        const id = auth.shopForSession(account.session);
+        if (!id) return send(res, 404, "Not found");
+        const { role, shop_id: userShop } = account.session.user;
+        signedIn = { session: account.session, shopId: id, isOwner: role === "owner" && userShop === id, superAdmin: role === "super_admin" };
+      }
+      await handleInstagramConnect({ req, res, url, readBody, signedIn, ctx: instagramContext });
+      return;
+    }
 
     if (url.pathname.startsWith("/api/whatsapp/")) {
       const signedIn = requireAccount({ req, res, url, auth, secure: isSecure(req) });
@@ -278,6 +323,12 @@ const server = http.createServer(async (req, res) => {
 const webhookContext = {
   verifyToken: VERIFY_TOKEN,
   appSecret: APP_SECRET,
+  // Instagram events name the shop's Instagram account.
+  instagramShopFor(igUserId) {
+    const connection = database.instagramForAccount(igUserId);
+    return connection ? shop(connection.shop_id) : null;
+  },
+  instagramSeen: (igUserId) => database.touchInstagramWebhook(igUserId),
   // Finds the shop from the phone number ID on each event.
   shopFor(phoneNumberId) {
     const connection = database.connectionForNumber(phoneNumberId);
@@ -337,6 +388,11 @@ function adminContextFor(id) {
         configured: Boolean(META_APP_ID && META_CONFIG_ID),
         isOwner: !common.account?.superAdmin,
         formsProblem: formsProblem(database, id),
+        instagram: {
+          configured: Boolean(instagramClient.configured && keys && PUBLIC_URL),
+          connection: database.activeInstagram(id),
+          outcome: common.instagramOutcome ?? null,
+        },
       });
     },
   };
@@ -366,6 +422,7 @@ server.listen(Number(PORT), () => {
       `Shop ${id} (${name}): ` +
         (s.connected ? `WhatsApp +${s.shopNumber || s.phoneNumberId}` : "no WhatsApp number connected") +
         `, automation ${s.isEnabled() ? "on" : "off"}, ${isOpenNow(s.getSettings()) ? "open" : "closed"} now, ` +
+        `${s.instagramAccountId ? `Instagram ${s.instagramConnected ? "connected" : "not sending"}` : "no Instagram"}, ` +
         `florist relay ${s.floristId ? "on" : "off"}, ` +
         `forms: ${s.flowIds.wedding || s.flowIds.funeral ? `Flows (${FLOW_MODE})` : "chat questions"}`
     );

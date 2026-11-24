@@ -1,7 +1,10 @@
-// The Connect WhatsApp page at /admin/connect (W3): what will happen, the button that opens Meta's
-// Embedded Signup pop-up, progress while the set-up job runs, and the outcome. The page's script
-// talks to /api/whatsapp/* (connect.js); the pop-up comes from Facebook's JavaScript SDK.
+// The Channels page at /admin/connect. WhatsApp (W3): what will happen, the button that opens Meta's
+// Embedded Signup pop-up, progress while the set-up job runs, and the outcome; the page's script
+// talks to /api/whatsapp/* (connect.js) and the pop-up comes from Facebook's JavaScript SDK.
+// Instagram (the Instagram PRD's WI1): a card with Connect Instagram, which goes to Instagram's
+// login page and back (instagram-connect.js), and the connected account.
 
+import { INSTAGRAM_OUTCOMES } from "./instagram-connect.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 
 const STYLE = `
@@ -12,7 +15,54 @@ const STYLE = `
   .steps li.running::before { content:"…"; color:var(--accent); }
   .steps li.failed::before { content:"✕"; color:var(--warn); }
   .limits li { margin:4px 0; }
+  h2.channel { margin:26px 0 10px; font-size:15px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  .ig-account { display:flex; gap:12px; align-items:center; }
+  .ig-account img { width:48px; height:48px; border-radius:50%; object-fit:cover; }
+  form.inline { display:inline; }
 `;
+
+const when = (iso) => new Date(iso).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" });
+
+// The Instagram card. instagram: { configured, connection (instagram_connections row), outcome }.
+function instagramCard({ configured = false, connection = null, outcome = null } = {}, isOwner) {
+  const said = INSTAGRAM_OUTCOMES[outcome];
+  const notice = said ? `<div class="notice ${said.ok ? "ok" : "err"}" id="instagram-outcome">${esc(said.text)}</div>` : "";
+  const connectButton = (label) =>
+    !configured
+      ? `<div class="notice err">Connecting Instagram isn't set up on this server yet.</div>`
+      : !isOwner
+        ? `<p class="muted">Only the shop's owner can connect Instagram.</p>`
+        : `<p><a class="button" id="connect-instagram" href="/api/instagram/connect">${label}</a></p>`;
+  const disconnect = `<form class="inline" method="post" action="/api/instagram/disconnect"><button type="submit" class="secondary">Disconnect Instagram</button></form>`;
+  const account = (c) =>
+    `<div class="ig-account">${c.profile_picture_url ? `<img src="${esc(c.profile_picture_url)}" alt="" referrerpolicy="no-referrer">` : ""}
+      <div><strong>@${esc(c.username ?? c.ig_user_id)}</strong>${c.name ? ` · ${esc(c.name)}` : ""}</div></div>`;
+
+  let inner;
+  if (connection?.health === "red") {
+    inner = `<h2>Disconnected <span class="pill off">Instagram</span></h2>
+      ${account(connection)}
+      <p>${connection.problem === "TOKEN_EXPIRED" ? "Meta's permission for Stem Chat ran out." : "Meta stopped letting Stem Chat use this account."} Reconnect to carry on.</p>
+      <p class="muted">Until then, Instagram messages aren't answered by ${PRODUCT}. Your inbox is kept.</p>
+      ${connectButton("Reconnect Instagram")}`;
+  } else if (connection) {
+    inner = `<h2>Connected <span class="pill on">Instagram</span></h2>
+      ${account(connection)}
+      <p class="muted">Connected ${esc(when(connection.connected_at))}. Customers who message the shop on Instagram get instant replies, and appear in your inbox.</p>
+      <p class="muted">Wedding and funeral enquiries: customers are asked a few quick questions in the chat.</p>
+      <p class="muted">You can reply from the inbox for 7 days after a customer's last message, so a closed Sunday or bank holiday is fine.</p>
+      <p>${disconnect}</p>`;
+  } else {
+    inner = `<h2>Instagram</h2>
+      <p>Customers who message your shop on Instagram get instant replies, and you answer them from your ${PRODUCT} inbox.
+        You keep using the Instagram app as well: replies you send there show here too.</p>
+      <p><strong>You'll need:</strong> to log in with the shop's Instagram or your Facebook, then choose your business portfolio and
+        the shop's Instagram account. It must be a professional account: in the Instagram app, Settings → Account type and tools →
+        Switch to professional account → Business. It's free and keeps your posts and followers.</p>
+      ${connectButton("Connect Instagram")}`;
+  }
+  return `${notice}<section class="card" id="instagram">${inner}</section>`;
+}
 
 // The page's script: start an attempt, open Meta's pop-up, send back what it returns, then follow
 // the set-up job until it finishes. Meta's session message and the login callback can arrive in
@@ -194,7 +244,7 @@ function formsNotice(connection, formsProblem, isOwner) {
     </details>`;
 }
 
-export function renderConnectPage({ settings, waiting = 0, account = null, shopStatus, connection, attempt, steps = [], configured, isOwner, formsProblem = null }) {
+export function renderConnectPage({ settings, waiting = 0, account = null, shopStatus, connection, attempt, steps = [], configured, isOwner, formsProblem = null, instagram = null }) {
   let body;
   const disconnected = connection?.health === "red";
   const action = (label) =>
@@ -235,12 +285,15 @@ export function renderConnectPage({ settings, waiting = 0, account = null, shopS
   }
 
   return page(
-    `WhatsApp – ${settings.shopName} – ${PRODUCT}`,
+    `Channels – ${settings.shopName} – ${PRODUCT}`,
     `${adminHeader({ shopName: settings.shopName, active: "connect", waiting, account })}
     <main class="wrap" style="max-width:820px">
-      <h1>WhatsApp</h1>
+      <h1>Channels</h1>
+      <h2 class="channel">WhatsApp</h2>
       <div id="message" class="notice" hidden></div>
       ${body}
+      <h2 class="channel">Instagram</h2>
+      ${instagramCard(instagram ?? {}, isOwner)}
     </main>
     ${footer()}`,
     { extraStyle: STYLE, script: SCRIPT }

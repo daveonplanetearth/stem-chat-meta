@@ -349,6 +349,48 @@ export const MIGRATIONS = [
       db.exec(`UPDATE shop_settings SET quiet_hours_after_reply = 24 WHERE quiet_hours_after_reply = 12`);
     },
   },
+  {
+    version: 10,
+    name: "Instagram",
+    // A shop's Instagram professional account, connected with Business Login for Instagram (see the
+    // Instagram PRD). Instagram customers are keyed "ig-<Instagram-scoped ID>" in the wa_id columns;
+    // customers.channel says which channel a customer is on, and username is their Instagram handle.
+    up(db) {
+      db.exec(`
+        CREATE TABLE instagram_connections (
+          id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id              INTEGER NOT NULL REFERENCES shops (id),
+          status               TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disconnected')),
+          ig_user_id           TEXT NOT NULL,
+          username             TEXT,
+          name                 TEXT,
+          profile_picture_url  TEXT,
+          token_encrypted      TEXT,
+          key_id               TEXT,
+          token_expires_at     TEXT,
+          token_refreshed_at   TEXT,
+          connected_at         TEXT NOT NULL,
+          disconnected_at      TEXT,
+          health               TEXT NOT NULL DEFAULT 'green' CHECK (health IN ('green', 'amber', 'red')),
+          problem              TEXT,
+          problem_at           TEXT,
+          last_webhook_at      TEXT
+        );
+        CREATE UNIQUE INDEX one_active_instagram_per_shop ON instagram_connections (shop_id) WHERE status = 'active';
+        CREATE UNIQUE INDEX active_instagram_account ON instagram_connections (ig_user_id) WHERE status = 'active';
+      `);
+      addColumns(db, "customers", { channel: "TEXT NOT NULL DEFAULT 'whatsapp'", username: "TEXT" });
+    },
+  },
+  {
+    version: 11,
+    name: "Instagram with Unified Login",
+    // Instagram connects with Unified Login: the token belongs to the client's business portfolio,
+    // whose ID is kept for managing the token.
+    up(db) {
+      addColumns(db, "instagram_connections", { client_business_id: "TEXT" });
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

@@ -1,5 +1,5 @@
-// The WhatsApp webhook: Meta's verification check, the signature check, and routing each event
-// to the customer conversation, the florist relay or the inbox. Nothing here reads the environment
+// The WhatsApp and Instagram webhook: Meta's verification check, the signature check, and routing
+// each event to the customer conversation, the florist relay or the inbox. Nothing here reads the environment
 // or talks to Meta: server.js passes in a way to find each event's shop, with its store, settings
 // and sender (ctx.shopFor), so tests can run events through without a server.
 
@@ -8,6 +8,7 @@ import { handleIncoming } from "./conversation.js";
 import { handleFloristMessage } from "./florist.js";
 import { accountUpdateWaba, applyContactSync, importHistory } from "./coexistence.js";
 import { recordAppEcho } from "./inbox.js";
+import { claimEcho, igsidOf, readInstagramEvent } from "./instagram.js";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "text/plain" });
@@ -46,6 +47,7 @@ export async function handleWebhook({ req, res, url, readBody, ctx }) {
   if (req.method === "POST") {
     const rawBody = await readBody(req);
 
+    // WhatsApp's and Instagram's events are both signed with the Meta app's secret.
     if (!isFromMeta(ctx.appSecret, req.headers["x-hub-signature-256"], rawBody)) {
       console.warn("Rejected a webhook with a bad signature");
       send(res, 401, "Bad signature");
@@ -74,6 +76,7 @@ const ACCOUNT_FIELDS = new Set(["account_update", "message_template_status_updat
 // ctx.shopIdForWaba(wabaId) and ctx.accountEvent(field, shopId, value) handle account events, and
 // ctx.historyImported(shopId, result) hears how a history import went (server.js).
 export async function handleEvent(body, ctx) {
+  if (body.object === "instagram") return handleInstagram(body, ctx);
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
@@ -123,6 +126,71 @@ function inOrder(key, task) {
     if (chatQueues.get(key) === tail) chatQueues.delete(key);
   });
   return run;
+}
+
+// --- Instagram (instagram.js) ---
+
+// ctx.instagramShopFor(igUserId) returns the shop whose Instagram account an event is for, or null.
+async function handleInstagram(body, ctx) {
+  for (const entry of body.entry ?? []) {
+    const shop = ctx.instagramShopFor?.(String(entry.id ?? ""));
+    if (!shop) {
+      console.warn(`Ignored an Instagram event for an unknown account (${entry.id ?? "none"})`);
+      continue;
+    }
+    ctx.instagramSeen?.(String(entry.id));
+    for (const event of entry.messaging ?? []) {
+      try {
+        await handleInstagramEvent(event, shop);
+      } catch (err) {
+        console.error(`Error handling an Instagram event for shop ${shop.shopId}:`, err);
+      }
+    }
+  }
+}
+
+async function handleInstagramEvent(event, shop) {
+  const { store } = shop;
+  const read = readInstagramEvent(event);
+
+  // A message the shop's account sent. Stem Chat's own are expected (or already saved); anything
+  // else was typed in the Instagram app, so it counts as the team replying.
+  if (read.kind === "echo") {
+    if (claimEcho(shop.instagramAccountId, read.to, read.body)) return;
+    const echo = { id: read.id, to: read.to, timestamp: read.at.getTime() / 1000, type: "text", text: { body: read.body } }; // Instagram times are in milliseconds
+    if (recordAppEcho(store, echo, new Date(), shop.getSettings())) console.log(`Team replied to ${read.to} from the Instagram app`);
+    return;
+  }
+  if (read.kind !== "message") return;
+
+  await inOrder(`${shop.shopId ?? "shop"}:${read.from}`, async () => {
+    // A new customer: ask Instagram for their name and handle once, so the inbox and greeting can use them.
+    let profile = store.customerProfile(read.from);
+    if (!profile?.username) {
+      const found = await shop.instagramProfile(read.from).catch(() => ({}));
+      store.upsertCustomer(read.from, found.name ?? null);
+      store.setCustomerProfile(read.from, { channel: "instagram", username: found.username ?? null, name: found.name ?? null });
+      profile = store.customerProfile(read.from);
+    }
+    const who = profile?.username ? `@${profile.username}` : igsidOf(read.from);
+    console.log(`Instagram message from ${who}, type ${read.message.type}`);
+
+    if (!read.answer) {
+      // Emoji, story mentions and shared posts: kept for the inbox, but the assistant doesn't reply.
+      store.saveMessage({ id: read.message.id, waId: read.from, direction: "in", type: read.message.type, body: read.body, sender: "customer" });
+      store.upsertCustomer(read.from, null);
+      return;
+    }
+
+    const contact = { profile: { name: profile?.name ?? null } };
+    // Instagram has no Flows: wedding and funeral enquiries are always asked in the chat.
+    const options = { ...shop.options, flows: {}, enabled: shop.isEnabled() };
+    const outgoing = await handleIncoming({ message: read.message, contact, settings: shop.getSettings(), store, deliveryLookups: shop.deliveryLookups, options });
+    // A story reply is saved as the conversation read it; the inbox shows it as a story reply.
+    if (read.message.type === "text" && read.body !== read.message.text.body) store.updateMessageBody(read.message.id, read.body);
+    if (outgoing.length === 0) console.log("No reply needed");
+    for (const reply of outgoing) await shop.sendOutgoing(reply, read.from);
+  });
 }
 
 async function handleShopEvent(value, shop, field = "messages", ctx = {}) {
