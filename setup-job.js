@@ -25,6 +25,10 @@ const MAX_TRIES = 3;
 const RETRY_SECONDS = [20, 90];
 const SYNC_WINDOW_HOURS = 24;
 const SOFT_STEPS = new Set(["sync_contacts", "sync_history", "flows_templates"]);
+// Meta's "Application request limit reached". Meta allows each sync once per onboarding, so a number
+// connected again (e.g. on the same day, after npm run disconnect-shop) is refused with this, and
+// trying again doesn't help. What was imported the first time is still in the inbox.
+const REQUEST_LIMIT = 4;
 
 // meta: from createMetaClient (meta.js). setUpFlowsAndTemplates({ shopName, wabaId, token }): creates the
 // shop's Flows and templates and returns { flowIds, templateNames }, plus flowProblems and { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
@@ -124,6 +128,9 @@ export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = 
       return { error: `The ${SYNC_WINDOW_HOURS}-hour window for syncing has passed`, retryable: false };
     }
     const reply = await meta.startSync(connection.phone_number_id, attemptToken(attempt), syncType);
+    if (!reply.ok && reply.code === REQUEST_LIMIT && database.wasConnectedBefore(connection.phone_number_id, connection.connected_at)) {
+      return { result: { skipped: "already_imported", error: reply.error }, requestId: reply.requestId };
+    }
     if (!reply.ok) return reply;
     return { result: { syncRequestId: reply.data.request_id ?? null }, requestId: reply.data.request_id ?? reply.requestId };
   }

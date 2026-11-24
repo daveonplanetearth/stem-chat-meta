@@ -25,6 +25,12 @@ export const STEP_LABELS = {
   finish: "Finishing",
 };
 
+// A step's label, saying when a sync was skipped because Meta had already sent it (setup-job.js).
+export function stepLabel(step) {
+  const label = STEP_LABELS[step.step] ?? step.step;
+  return step.result?.skipped === "already_imported" ? `${label} (already imported)` : label;
+}
+
 // What the page can say for each outcome; never Meta's raw wording or another shop's details.
 const MESSAGES = {
   already_connected: "This shop already has a WhatsApp number connected.",
@@ -65,7 +71,7 @@ export async function handleConnect({ req, res, url, readBody, session, shopId, 
         ? {
             status: attempt.status,
             error: attempt.status === "failed" ? attempt.error : null,
-            steps: database.stepsForAttempt(attempt.id_hash).map((s) => ({ step: s.step, label: STEP_LABELS[s.step] ?? s.step, status: s.status })),
+            steps: database.stepsForAttempt(attempt.id_hash).map((s) => ({ step: s.step, label: stepLabel(s), status: s.status })),
           }
         : null,
     });

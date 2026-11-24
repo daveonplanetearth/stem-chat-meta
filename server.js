@@ -13,7 +13,7 @@ import path from "node:path";
 import { handleAccount, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
-import { STEP_LABELS, handleConnect } from "./connect.js";
+import { handleConnect, stepLabel } from "./connect.js";
 import { applyAccountUpdate, applyTemplateStatus } from "./coexistence.js";
 import { renderConnectPage } from "./connect-page.js";
 import { detailsComplete } from "./details.js";
@@ -333,7 +333,7 @@ function adminContextFor(id) {
         shopStatus: database.getShop(id).status,
         connection: database.activeConnection(id),
         attempt,
-        steps: attempt ? database.stepsForAttempt(attempt.id_hash).map((st) => ({ label: STEP_LABELS[st.step] ?? st.step, status: st.status })) : [],
+        steps: attempt ? database.stepsForAttempt(attempt.id_hash).map((st) => ({ label: stepLabel(st), status: st.status })) : [],
         configured: Boolean(META_APP_ID && META_CONFIG_ID),
         isOwner: !common.account?.superAdmin,
         formsProblem: formsProblem(database, id),

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { hashSecret } from "./auth.js";
+import { stepLabel } from "./connect.js";
 import { SETUP_STEPS, createSetupJob } from "./setup-job.js";
 import { formsProblem } from "./shop-setup.js";
 import { openDatabase } from "./store.js";
@@ -133,6 +134,34 @@ await test("a refused sync is logged and David told, but the shop still connects
   assert.deepEqual(s.steps().slice(3), [["sync_contacts", "done"], ["sync_history", "failed"], ["flows_templates", "done"], ["finish", "done"]]);
   assert.equal(s.database.getShop(s.shopId).status, "connected");
   assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /sync_history/.test(a.detail)));
+});
+
+// Meta's reply when the syncs are asked for again for a number onboarded earlier (24 Nov 2026).
+const limit = { ok: false, data: null, requestId: "trace-limit", error: "(#4) Application request limit reached (code 4)", retryable: true, code: 4 };
+
+await test("a number connected before: Meta's request limit on the syncs means already imported, so no retries, no ✕ and no alert", async () => {
+  const s = setup({ meta: fakeMeta({ startSync: [limit, limit] }) });
+  // The same number was connected this morning, then disconnected (npm run disconnect-shop).
+  s.database.saveConnection({ shopId: s.shopId, wabaId: WABA, phoneNumberId: "pn-200", tokenEncrypted: null, keyId: null, at: new Date("2026-11-20T08:00:00Z") });
+  s.database.disconnect(s.shopId, new Date("2026-11-20T09:00:00Z"));
+  await s.job.runDue();
+  assert.deepEqual(s.steps().slice(3), [["sync_contacts", "done"], ["sync_history", "done"], ["flows_templates", "done"], ["finish", "done"]]);
+  assert.equal(s.meta.calls.filter((c) => c[0] === "startSync").length, 2, "each asked once, not retried");
+  assert.ok(!s.alerts.some((a) => a.kind === "step_failed"));
+  const contacts = s.database.stepsForAttempt(s.idHash).find((st) => st.step === "sync_contacts");
+  assert.equal(contacts.result.skipped, "already_imported");
+  assert.equal(stepLabel(contacts), "Syncing contacts (already imported)");
+});
+
+await test("a new number refused for the request limit is retried, then fails as before", async () => {
+  const s = setup({ meta: fakeMeta({ startSync: [limit, limit, limit] }) });
+  await s.job.runDue();
+  s.clock.advance(20);
+  await s.job.runDue();
+  s.clock.advance(90);
+  await s.job.runDue();
+  assert.equal(s.steps()[3][1], "failed");
+  assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /code 4/.test(a.detail)));
 });
 
 await test("once the 24-hour window has passed, the syncs aren't attempted", async () => {

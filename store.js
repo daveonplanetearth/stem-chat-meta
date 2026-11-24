@@ -200,6 +200,9 @@ export function openDatabase(dbPath = "data/florist.db") {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     activeConnection: db.prepare(`SELECT * FROM whatsapp_connections WHERE shop_id = ? AND status = 'active'`),
+    earlierConnection: db.prepare(
+      `SELECT id FROM whatsapp_connections WHERE phone_number_id = ? AND status = 'disconnected' AND connected_at < ? LIMIT 1`
+    ),
     connectionForNumber: db.prepare(
       `SELECT * FROM whatsapp_connections WHERE phone_number_id = ? AND status = 'active'`
     ),
@@ -616,6 +619,12 @@ export function openDatabase(dbPath = "data/florist.db") {
     },
 
     // The shop's active connection, with flowIds and templateNames read back as objects, or null.
+    // Was this number connected to Stem Chat before (and since disconnected)? Then Meta has already
+    // sent its contacts and past chats once.
+    wasConnectedBefore(phoneNumberId, before) {
+      return Boolean(statements.earlierConnection.get(phoneNumberId, before));
+    },
+
     activeConnection(shopId) {
       return toConnection(statements.activeConnection.get(shopId));
     },
