@@ -20,7 +20,7 @@ const SETTINGS_FIELDS = [
   { key: "deliveryZones", column: "delivery_zones", json: true },
   { key: "greeting", column: "greeting" },
   { key: "neverSay", column: "never_say" },
-  { key: "quietHoursAfterReply", column: "quiet_hours_after_reply", fallback: 12 },
+  { key: "quietHoursAfterReply", column: "quiet_hours_after_reply", fallback: 24 },
   { key: "town", column: "town" },
   { key: "collectionAddress", column: "collection_address" },
   { key: "usualReplyTime", column: "usual_reply_time" },

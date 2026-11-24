@@ -18,6 +18,6 @@ export function newShopSettings(shopName) {
     ],
     deliveryZones: [],
     products: [],
-    quietHoursAfterReply: 12,
+    quietHoursAfterReply: 24,
   };
 }

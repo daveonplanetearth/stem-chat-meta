@@ -46,8 +46,8 @@ export function formatTime12(hhmm) {
 }
 
 // After the shop replies in a chat (inbox, WhatsApp Business app or a reply to a phone alert), the
-// assistant stays quiet in that chat until this time: the shop's quiet hours, 12 by default (B4).
+// assistant stays quiet in that chat until this time: the shop's quiet hours, 24 by default (B4).
 export function quietUntil(settings, now = new Date()) {
-  const hours = Number(settings?.quietHoursAfterReply) || 12;
+  const hours = Number(settings?.quietHoursAfterReply) || 24;
   return new Date(now.getTime() + hours * 60 * 60 * 1000);
 }

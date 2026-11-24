@@ -340,6 +340,15 @@ export const MIGRATIONS = [
       `).run(new Date().toISOString());
     },
   },
+  {
+    version: 9,
+    name: "Quiet period after a reply: 24 hours by default",
+    // The default went from 12 hours to 24. Shops still on the old default move to the new one;
+    // the column's own default (migration 2) is never used, as every save writes the value.
+    up(db) {
+      db.exec(`UPDATE shop_settings SET quiet_hours_after_reply = 24 WHERE quiet_hours_after_reply = 12`);
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

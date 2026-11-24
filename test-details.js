@@ -71,18 +71,15 @@ await test("what the assistant says: greeting and never-say are kept, empty ones
   assert.match(parseMessagesForm(form({ greeting: "x".repeat(301) }), settings).errors.join(), /up to 300/);
 });
 
-await test("alerts: UK mobiles are stored with the country code; quiet time is 1 to 72 hours", async () => {
-  assert.equal(normalisePhone("07700 900999"), "447700900999");
-  assert.equal(normalisePhone("+44 7700 900999"), "447700900999");
-  assert.equal(normalisePhone("0044 7700 900999"), "447700900999");
-  const { settings: updated, errors } = parseAlertsForm(form({ floristAlertPhone: "07700 900999", quietHoursAfterReply: "6" }), settings);
+await test("quiet time is 1 to 72 hours; the alert mobile is no longer on the form, and one already saved is kept", async () => {
+  const saved = { ...settings, floristAlertPhone: "447700900999" };
+  const { settings: updated, errors } = parseAlertsForm(form({ floristAlertPhone: "07700 900111", quietHoursAfterReply: "6" }), saved);
   assert.deepEqual(errors, []);
-  assert.equal(updated.floristAlertPhone, "447700900999");
   assert.equal(updated.quietHoursAfterReply, 6);
-  assert.equal(parseAlertsForm(form({ floristAlertPhone: "", quietHoursAfterReply: "12" }), updated).settings.floristAlertPhone, undefined);
-  assert.match(parseAlertsForm(form({ floristAlertPhone: "0770", quietHoursAfterReply: "12" }), settings).errors.join(), /mobile number/);
+  assert.equal(updated.floristAlertPhone, "447700900999", "not changed from the form");
   assert.match(parseAlertsForm(form({ quietHoursAfterReply: "0" }), settings).errors.join(), /1 to 72/);
   assert.match(parseAlertsForm(form({ quietHoursAfterReply: "2.5" }), settings).errors.join(), /whole number/);
+  assert.doesNotMatch(renderDetails({ settings: saved }), /floristAlertPhone|Your own mobile/);
 });
 
 await test("details are done once the town, address and a delivery area are in", async () => {
@@ -114,7 +111,7 @@ await test("the page shows every section, keeps rejected typing, and escapes wha
     errors: ["Horsham: enter the delivery charge in pounds, e.g. 5 or 7.50."],
     formValues: { ...settings, deliveryZones: [{ name: "Typed area", outcodes: ["RH12"], charge: 0, sameDayCutoff: null }] },
   });
-  for (const title of ["About the shop and opening hours", "Delivery areas", "What the assistant says", "Alerts and quiet time"]) {
+  for (const title of ["About the shop and opening hours", "Delivery areas", "What the assistant says", "Quiet time after you reply"]) {
     assert.ok(html.includes(title), title);
   }
   assert.ok(html.includes("Typed area"));

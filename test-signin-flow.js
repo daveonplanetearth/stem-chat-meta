@@ -90,10 +90,10 @@ try {
   about.closed_Sunday = "on";
   r = await go("POST", "/admin/details/about", { cookie: sally, form: about });
   check("the shop's address and hours save", r.status === 303, r.status);
-  r = await go("POST", "/admin/details/alerts", { cookie: sally, form: { floristAlertPhone: "07700 900999", quietHoursAfterReply: "6" } });
-  check("the florist's alert phone saves", r.status === 303, r.status);
+  r = await go("POST", "/admin/details/alerts", { cookie: sally, form: { quietHoursAfterReply: "6" } });
+  check("the quiet time saves", r.status === 303, r.status);
   r = await go("GET", "/admin/details", { cookie: sally });
-  check("saved details show again, with the phone in full", r.body.includes("+447700900999") && r.body.includes("1 West Street"), "");
+  check("saved details show again", r.body.includes('value="6"') && r.body.includes("1 West Street"), "");
   r = await go("GET", "/admin/connect", { cookie: sally });
   check("the WhatsApp tab explains connecting, and says it isn't set up on this server", r.status === 200 && r.body.includes("What happens") && r.body.includes("isn't set up on this server"), r.status);
   r = await go("POST", "/api/whatsapp/connect/start", { cookie: sally, form: {} });

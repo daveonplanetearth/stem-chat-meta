@@ -124,8 +124,8 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
           <h2>Status <span class="pill ${status.enabled ? "on" : "off"}">${status.enabled ? "On" : "Off"}</span></h2>
           <p>${
             status.enabled
-              ? "Customers get instant replies, enquiry forms and delivery answers. Your team is alerted to new enquiries."
-              : "Messages are still saved, but customers get no automatic replies and your team gets no alerts."
+              ? "Customers get instant replies, enquiry questions and delivery answers. New enquiries show in your inbox."
+              : "Messages are still saved in your inbox, but customers get no automatic replies."
           }</p>
           <form method="post" action="/admin/toggle">
             <input type="hidden" name="enabled" value="${status.enabled ? "false" : "true"}">
@@ -137,7 +137,6 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
             }</a></dd>
             <dt>Shop</dt><dd>${esc(shopNow)}</dd>
             <dt>WhatsApp number</dt><dd>${esc(status.number || "Not set")}</dd>
-            <dt>Team alerts</dt><dd>${status.relay ? "On" : "Off"}</dd>
             <dt>Enquiry forms</dt><dd>${esc(status.forms)}</dd>
             <dt>Templates</dt><dd>${status.templates ? "Set up" : "Not set up"}</dd>
           </dl>

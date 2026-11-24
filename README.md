@@ -9,9 +9,9 @@ A WhatsApp Cloud API service for a fictional florist, "Petal & Stem, Horsham", w
 - **Wedding and funeral enquiries**: a few quick questions in the chat, one at a time (tap to choose, or type), or a form inside WhatsApp (WhatsApp Flows) if Meta has published the shop's. Either way the florist gets the same details
 - **Shared inbox (new):** every conversation in one screen, waiting ones first, with the enquiry details beside the chat. Conversations with messages nobody from the shop has read yet are in bold with an unread count (opening one, or replying, marks it read; the super-admin looking in doesn't). New customers (first message in the last 3 days) are tagged, and their conversation is highlighted until someone replies. Reply with text, quick replies or photos, straight from the shop's WhatsApp number.
 - **The assistant steps aside** as soon as the team replies, and can be handed back with one tap
-- **Optional phone alerts:** the florist's phone can still get alerts, now with a link to the conversation in the inbox, and can still reply by quoting them
+- **Phone alerts (legacy):** a shop with an alert phone already saved (e.g. the demo shop, from `FLORIST_PHONE`) still gets alerts with a link to the inbox, and can reply by quoting them. Owners can no longer set one: it confused more than it helped now that the shop phone has the WhatsApp Business app
 - **Morning digest, nudges and 24-hour window warnings;** message templates for when the window has closed
-- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (hours, delivery areas, greeting, quick replies, alerts)
+- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (hours, delivery areas, greeting, quick replies, quiet time after a reply)
 - **Sign-in without passwords:** emailed sign-in links, invitations for new shops, and an authenticator app for the super-admin
 - **Demo data, deployment files** and a step-by-step `DEPLOY.md`
 
@@ -133,7 +133,7 @@ See `DEPLOY.md`. Set `PUBLIC_URL` to your host's address so phone alerts link to
 
 ## Changing the shop's settings
 
-Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies and the florist alert phone. For products, copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
+Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies and the quiet time after a reply. For products, copy the shop's settings out to a file, edit it, and copy it back, then restart the server:
 
 ```bash
 npm run shop-settings -- export          # writes shop-settings.json (add --shop=2 for another shop)

@@ -3,7 +3,8 @@
 //   about     name, town, address, reply time and opening hours (parseSettingsForm in admin.js)
 //   delivery  delivery areas: postcode areas, charge and same-day cut-off per area
 //   messages  greeting, what the assistant must never say, and the inbox's quick replies
-//   alerts    the florist's own mobile for alerts, and how long the assistant stays quiet after a reply
+//   alerts    how long the assistant stays quiet after a reply (the florist's own alert mobile was
+//             taken off the form; a number already saved still gets alerts, see florist.js)
 
 import { adminHeader, esc, footer, page, PRODUCT } from "./layout.js";
 
@@ -82,16 +83,6 @@ export function normalisePhone(text) {
 export function parseAlertsForm(form, current) {
   const errors = [];
   const settings = structuredClone(current);
-  const phoneText = String(form.get("floristAlertPhone") ?? "").trim();
-  if (phoneText) {
-    const phone = normalisePhone(phoneText);
-    if (!/^\d{10,15}$/.test(phone) || (phone.startsWith("44") && phone.length !== 12)) {
-      errors.push("Enter your mobile number, e.g. 07700 900999.");
-    }
-    settings.floristAlertPhone = phone;
-  } else {
-    delete settings.floristAlertPhone;
-  }
   const hours = Number(String(form.get("quietHoursAfterReply") ?? "").trim());
   if (!Number.isInteger(hours) || hours < 1 || hours > 72) errors.push("Quiet time after a reply: enter a whole number of hours from 1 to 72.");
   settings.quietHoursAfterReply = hours;
@@ -167,11 +158,8 @@ function messagesSection(s) {
 }
 
 function alertsSection(s) {
-  return `<label for="floristAlertPhone">Your own mobile, for new-enquiry alerts</label>
-    <input id="floristAlertPhone" name="floristAlertPhone" type="tel" autocomplete="tel" value="${esc(s.floristAlertPhone ? `+${s.floristAlertPhone}` : "")}" placeholder="07700 900999">
-    <p class="muted">Not the shop's WhatsApp number. Leave empty to use only the inbox.</p>
-    <label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
-    <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 12)}">
+  return `<label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
+    <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 24)}">
     <p class="muted">So it never talks over you, whether you reply from the inbox, the WhatsApp Business app or a phone alert.</p>`;
 }
 
@@ -179,7 +167,7 @@ const TITLES = {
   about: "About the shop and opening hours",
   delivery: "Delivery areas",
   messages: "What the assistant says",
-  alerts: "Alerts and quiet time",
+  alerts: "Quiet time after you reply",
 };
 
 // errors and formValues belong to `section` (the one just submitted), so its typing isn't lost.

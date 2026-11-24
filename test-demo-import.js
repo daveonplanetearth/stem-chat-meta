@@ -38,7 +38,7 @@ test("settings.json and the florist phone become the shop's settings, unchanged"
   const { shopId, imported } = run(database);
   assert.equal(imported.length, 2);
   const settings = database.forShop(shopId).getSettings();
-  assert.deepEqual(settings, { ...fileSettings, floristAlertPhone: "447700900999", quietHoursAfterReply: 12 });
+  assert.deepEqual(settings, { ...fileSettings, floristAlertPhone: "447700900999", quietHoursAfterReply: 24 });
   assert.equal(database.getShop(shopId).name, fileSettings.shopName);
 });
 
