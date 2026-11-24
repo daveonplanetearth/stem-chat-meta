@@ -169,7 +169,23 @@ const ATTACHMENT_LABELS = {
   share: "🔗 Shared a post",
   ig_reel: "🎬 Shared a reel",
   reel: "🎬 Shared a reel",
+  ig_post: "🔗 Shared a post",
 };
+
+// Instagram's timestamps are milliseconds; Meta's reference only says "integer", so seconds are allowed for.
+const toDate = (timestamp) => {
+  const n = Number(timestamp);
+  if (!n) return new Date();
+  return new Date(n < 1e12 ? n * 1000 : n);
+};
+
+// The events Stem Chat reads, from either shape Meta documents: entry[].messaging[] (Meta's examples)
+// or entry[].changes[] with { field, value } (the webhook reference), whose value is the same event.
+export const MESSAGING_FIELDS = new Set(["messages", "messaging_postbacks", "messaging_seen", "messaging_referral", "message_reactions", "message_edit"]);
+export function instagramEvents(entry) {
+  const fromChanges = (entry.changes ?? []).filter((c) => MESSAGING_FIELDS.has(c.field) && c.value).map((c) => c.value);
+  return [...(entry.messaging ?? []), ...fromChanges];
+}
 
 // One entry.messaging[] event. Returns
 //   { kind: "message", from, message, body, answer }  a customer's message. message is WhatsApp-shaped
@@ -177,7 +193,7 @@ const ATTACHMENT_LABELS = {
 //   { kind: "echo", to, id, body, at }  a message the shop's account sent (from Stem Chat or the Instagram app)
 //   { kind: "ignore" }  reactions, read receipts, deleted or unsupported messages
 export function readInstagramEvent(event) {
-  const at = event.timestamp ? new Date(Number(event.timestamp)) : new Date();
+  const at = toDate(event.timestamp);
   const m = event.message;
 
   if (m?.is_echo) {
@@ -186,6 +202,9 @@ export function readInstagramEvent(event) {
 
   const from = event.sender?.id ? instagramKey(event.sender.id) : null;
   if (!from) return { kind: "ignore" };
+
+  // is_self: something the shop's own account did (e.g. tapping its own button).
+  if (event.postback?.is_self || event.is_self) return { kind: "ignore" };
 
   if (event.postback) {
     const { mid, title, payload } = event.postback;

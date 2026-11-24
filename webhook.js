@@ -8,7 +8,7 @@ import { handleIncoming } from "./conversation.js";
 import { handleFloristMessage } from "./florist.js";
 import { accountUpdateWaba, applyContactSync, importHistory } from "./coexistence.js";
 import { recordAppEcho } from "./inbox.js";
-import { claimEcho, igsidOf, readInstagramEvent } from "./instagram.js";
+import { MESSAGING_FIELDS, claimEcho, igsidOf, instagramEvents, readInstagramEvent } from "./instagram.js";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "text/plain" });
@@ -145,7 +145,9 @@ async function handleInstagram(body, ctx) {
       continue;
     }
     ctx.instagramSeen?.(String(entry.id));
-    for (const event of entry.messaging ?? []) {
+    const others = (entry.changes ?? []).map((c) => c.field).filter((f) => !MESSAGING_FIELDS.has(f));
+    if (others.length) console.log(`Ignored Instagram ${others.join(", ")} for shop ${shop.shopId}`);
+    for (const event of instagramEvents(entry)) {
       try {
         await handleInstagramEvent(event, shop);
       } catch (err) {

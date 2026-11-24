@@ -24,7 +24,7 @@ import { createSetupJob } from "./setup-job.js";
 import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js";
 import { isOpenNow } from "./hours.js";
 import { createInstagramClient } from "./instagram.js";
-import { checkInstagramTokens, handleInstagramConnect } from "./instagram-connect.js";
+import { checkInstagramTokens, handleInstagramConnect, resubscribeInstagram } from "./instagram-connect.js";
 import { pollInstagram } from "./instagram-poll.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
@@ -243,6 +243,8 @@ function checkTokens() {
 }
 checkTokens();
 setInterval(checkTokens, DAY).unref();
+// Each connected Instagram account is subscribed to the message webhooks again on start-up.
+resubscribeInstagram(instagramContext).catch((err) => console.error("Instagram re-subscribe failed:", err));
 // The fallback for Instagram messages Meta doesn't send as webhooks (instagram-poll.js).
 let polling = false;
 async function pollInstagramNow() {

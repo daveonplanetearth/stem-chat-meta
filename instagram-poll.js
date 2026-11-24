@@ -10,7 +10,7 @@
 import { handleEvent } from "./webhook.js";
 import { decryptToken } from "./tokens.js";
 
-const ms = (time) => new Date(String(time).replace(/\+0000$/, "Z")).getTime();
+const ms = (time) => new Date(String(time).replace(/\+0000$/, "Z")).getTime(); // e.g. 2026-11-24T22:12:09+0000
 
 // Builds the webhook-shaped event for one message from the Conversations API.
 function eventFor(message, igUserId) {

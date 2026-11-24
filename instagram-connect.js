@@ -254,3 +254,31 @@ export function checkInstagramTokens({ database, alert = () => {}, onChanged = (
   }
   return { expiring, expired };
 }
+
+// On start-up: subscribe every connected Instagram account to Stem Chat's message webhooks again, on the
+// current API version. It's harmless to repeat, and puts right a subscription made on an older version
+// or lost on Meta's side. A refusal is logged and David is told; the connection is left as it is.
+export async function resubscribeInstagram({ database, keys, client, alert = () => {} }) {
+  let subscribed = 0;
+  let failed = 0;
+  if (!keys || !client?.configured) return { subscribed, failed };
+  for (const c of database.activeInstagrams()) {
+    if (c.health === "red" || !c.token_encrypted) continue;
+    let reply;
+    try {
+      const token = decryptToken({ tokenEncrypted: c.token_encrypted, keyId: c.key_id }, keys, tokenContext(c.shop_id));
+      reply = await client.subscribe(c.ig_user_id, token);
+    } catch (err) {
+      reply = { ok: false, error: err.message };
+    }
+    if (reply.ok) {
+      subscribed++;
+      console.log(`Instagram: subscribed @${c.username ?? c.ig_user_id} (shop ${c.shop_id}) to message webhooks`);
+    } else {
+      failed++;
+      console.warn(`Instagram: couldn't subscribe @${c.username ?? c.ig_user_id} (shop ${c.shop_id}): ${reply.error}`);
+      alert("instagram_subscribe_failed", c.shop_id, `@${c.username ?? c.ig_user_id}: ${reply.error}`);
+    }
+  }
+  return { subscribed, failed };
+}

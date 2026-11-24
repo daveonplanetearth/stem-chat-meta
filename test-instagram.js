@@ -16,7 +16,7 @@ import {
   readInstagramEvent,
   toInstagramMessages,
 } from "./instagram.js";
-import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest } from "./instagram-connect.js";
+import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest, resubscribeInstagram } from "./instagram-connect.js";
 import { menuMessage } from "./conversation.js";
 import { QUESTIONS, questionMessage } from "./questions.js";
 import { renderConnectPage } from "./connect-page.js";
@@ -243,6 +243,24 @@ await test("emoji, story mentions and unknown accounts get no reply; story repli
   await handleEvent(delivery(text("Do you deliver to RH12?", { reply_to: { story: { id: "s1" } } })), ctx);
   assert.equal(store.conversationMessages(CUSTOMER, 10).find((m) => m.direction === "in" && m.body.startsWith("↩️")).body, "↩️ Replied to your story: Do you deliver to RH12?");
   assert.equal(client.calls.filter((c) => c[0] === "send").length, 1, "and answered");
+});
+
+await test("the webhook reference's shape (entry.changes with field and value) is read like the messaging shape", async () => {
+  const { ctx, store, client } = shopWithInstagram();
+  const event = text("Do you deliver?");
+  await handleEvent({ object: "instagram", entry: [{ id: IG_ACCOUNT, time: Date.now(), changes: [{ field: "messages", value: event }, { field: "comments", value: { id: "c1" } }] }] }, ctx);
+  assert.equal(client.calls.filter((c) => c[0] === "send").length, 1, "answered once; the comment is ignored");
+  assert.equal(store.conversationMessages(CUSTOMER, 10)[0].body, "Do you deliver?");
+
+  // Seconds or milliseconds; the shop's own taps; shared posts.
+  const seconds = readInstagramEvent({ ...text("Hi"), timestamp: 1764000000 });
+  assert.equal(seconds.message.type, "text");
+  const echoAt = readInstagramEvent({ sender: { id: IG_ACCOUNT }, recipient: { id: IGSID }, timestamp: 1764000000, message: { mid: "m", text: "x", is_echo: true } }).at;
+  assert.equal(echoAt.toISOString(), "2025-11-24T16:00:00.000Z", "a timestamp in seconds isn't read as 1970");
+  assert.equal(readInstagramEvent({ sender: { id: IG_ACCOUNT }, recipient: { id: IGSID }, timestamp: 1, postback: { mid: "p", payload: "x", is_self: true } }).kind, "ignore");
+  const post = readInstagramEvent(fromCustomer({ mid: "m_post", attachments: [{ type: "ig_post", payload: { ig_post_media_id: "1" } }] }));
+  assert.deepEqual([post.answer, post.body], [false, "🔗 Shared a post"]);
+  assert.equal(readInstagramEvent({ ...fromCustomer(undefined), message_edit: { mid: "m1", text: "edited" } }).kind, "ignore");
 });
 
 await test("Instagram's webhooks are checked with the Meta app's secret, like WhatsApp's", async () => {
@@ -537,6 +555,34 @@ await test("the fallback fetches new messages and handles them like webhooks: an
   await poll("2026-11-24T10:00:50Z");
   assert.ok(new Date(store.getState(CUSTOMER).handover_until) > new Date("2026-11-24T10:00:50Z"));
   assert.equal(database.activeInstagram(shopId).last_webhook_at, null, "fetching isn't counted as a webhook");
+});
+
+await test("on start-up, each connected account is subscribed again; a refusal is logged and David told, and red channels are skipped", async () => {
+  const { database, shopId, client } = shopWithInstagram();
+  const alerts = [];
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(await resubscribeInstagram({ database, keys, client, alert: (kind, id, detail) => alerts.push({ kind, id, detail }) }), { subscribed: 1, failed: 0 });
+    assert.deepEqual(client.calls.at(-1).slice(0, 3), ["subscribe", IG_ACCOUNT, "IG-long"]);
+
+    const refusing = fakeClient({ subscribe: no("Invalid OAuth access token", 190) });
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      assert.deepEqual(await resubscribeInstagram({ database, keys, client: refusing, alert: (kind, id, detail) => alerts.push({ kind, id, detail }) }), { subscribed: 0, failed: 1 });
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(alerts.map((a) => [a.kind, a.id]), [["instagram_subscribe_failed", shopId]]);
+    assert.equal(database.activeInstagram(shopId).health, "green", "the connection is left as it is");
+
+    database.setInstagramProblem(shopId, { health: "red", problem: "TOKEN_EXPIRED" });
+    assert.deepEqual(await resubscribeInstagram({ database, keys, client }), { subscribed: 0, failed: 0 });
+    assert.deepEqual(await resubscribeInstagram({ database, keys: null, client }), { subscribed: 0, failed: 0 }, "nothing without TOKEN_KEYS");
+  } finally {
+    console.log = quiet;
+  }
 });
 
 console.log(`\n${passed} tests passed`);
