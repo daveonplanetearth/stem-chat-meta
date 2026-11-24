@@ -6,8 +6,8 @@ A WhatsApp Cloud API service for a fictional florist, "Petal & Stem, Horsham", w
 
 - **Greets new conversations with a tappable menu,** worded for whether the shop is open or closed
 - **Answers** opening hours, address, delivery by postcode, and bouquet questions; understands typed questions too
-- **Wedding and funeral forms** inside WhatsApp (WhatsApp Flows), or chat questions if the forms aren't set up
-- **Shared inbox (new):** every conversation in one screen, waiting ones first, with the enquiry details beside the chat. Reply with text, quick replies or photos, straight from the shop's WhatsApp number.
+- **Wedding and funeral enquiries**: a few quick questions in the chat, one at a time (tap to choose, or type), or a form inside WhatsApp (WhatsApp Flows) if Meta has published the shop's. Either way the florist gets the same details
+- **Shared inbox (new):** every conversation in one screen, waiting ones first, with the enquiry details beside the chat. Conversations with messages nobody from the shop has read yet are in bold with an unread count (opening one, or replying, marks it read; the super-admin looking in doesn't). New customers (first message in the last 3 days) are tagged, and their conversation is highlighted until someone replies. Reply with text, quick replies or photos, straight from the shop's WhatsApp number.
 - **The assistant steps aside** as soon as the team replies, and can be handed back with one tap
 - **Optional phone alerts:** the florist's phone can still get alerts, now with a link to the conversation in the inbox, and can still reply by quoting them
 - **Morning digest, nudges and 24-hour window warnings;** message templates for when the window has closed
@@ -64,13 +64,17 @@ Nobody has a password. People sign in with a link emailed to them, which works o
 
 **Shops:** on `/super`, enter the shop's name and the owner's email to send an invitation (valid 7 days; resend or revoke from the same page). The owner gives their name, accepts the terms and lands on **Shop details**. Owners stay signed in for 30 days and can add an authenticator app from **Account**. A shop that already exists but has no owner (such as the demo shop) shows **Invite owner** on `/super` instead. Each email address can have only one account, so to be the owner of a shop yourself, use a second address (a Gmail plus-address such as `you+myflorist@gmail.com` works).
 
-**Lost phone?** On the server, `npm run reset-authenticator -- someone@example.com` removes their authenticator and signs them out everywhere; they set up a new one at their next sign-in.
+**Lost phone?** On the server, `npm run reset-authenticator -- someone@example.com` removes their authenticator and signs them out everywhere; they set up a new one at their next sign-in. While testing the Connect button, add a shop ID to also disconnect that shop's WhatsApp, as `npm run disconnect-shop` does: `npm run reset-authenticator -- someone@example.com 2`.
 
 ## Connecting a shop's WhatsApp
 
 Owners connect their own WhatsApp Business number from the **WhatsApp** tab, keeping the WhatsApp Business app on their phone (Meta calls this coexistence). The button opens Meta's Embedded Signup pop-up; afterwards a background job finishes the set-up in about a minute: it swaps Meta's code for the shop's token (stored encrypted), saves the number, subscribes Stem Chat to it, starts the contacts and history syncs (Meta allows these once, within 24 hours), creates the shop's Flows and templates, and marks the shop connected. Each step is logged and retried if Meta is busy; the page shows the progress.
 
-It needs `META_APP_ID`, `META_CONFIG_ID` (and the same app's `APP_SECRET`) in `.env`; without them the WhatsApp tab says it isn't set up. Meta has to be able to reach the server's `/webhook`, so locally that means your fixed ngrok domain. The super-admin sees the steps on the WhatsApp tab when they open a shop, but only the owner can connect.
+It needs `META_APP_ID`, `META_CONFIG_ID` (and the same app's `APP_SECRET`) in `.env`; without them the WhatsApp tab says it isn't set up.
+
+**Flows are optional.** Meta only publishes a shop's Flows (the wedding and funeral forms) once the business that owns its WhatsApp account is verified, and asking florists to go through Meta's business verification would put them off. So without Flows, `questions.js` asks the same questions in the chat, one at a time, and fills in the same enquiry details. Connecting still tries to publish the Flows; if Meta refuses (code 139000, "Blocked by Integrity", with code 141010 from Meta's health check when the business isn't verified) the step still succeeds, David gets a `flows_unpublished` alert, and the owner's WhatsApp tab just says the questions are asked in the chat. The super-admin sees why, Meta's own words, codes and trace IDs, and a **Try again** button, under "Set-up details". Templates Meta won't accept are still flagged to the owner, with Try again.
+
+**Testing the connection again?** `npm run disconnect-shop -- <shop ID>` removes the shop's connection (and its token), cancels a connect attempt left hanging, and puts the shop back to before it connected, so the owner sees **Connect** again. Customers and messages are kept. A live shop needs `--force`. Restart the server afterwards, and remove the app from the business in Meta too. Meta has to be able to reach the server's `/webhook`, so locally that means your fixed ngrok domain. The super-admin sees the steps on the WhatsApp tab when they open a shop, but only the owner can connect.
 
 ## Several shops
 
@@ -149,8 +153,9 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `inbox-client.js` | The inbox page's script (live updates, reply box, photos), served at `/admin/inbox.js` |
 | `admin.js`, `details.js`, `layout.js`, `stats.js` | Admin Console dashboard; the Shop details page; shared page layout; the 30-day summary |
 | `account.js`, `auth.js`, `totp.js`, `qr.js`, `email.js` | Sign-in pages and the super-admin's `/super`; the sign-in rules; authenticator codes; QR codes; sending email through Azure |
-| `shop-defaults.js`, `reset-authenticator.js` | The settings an invited shop starts with; `npm run reset-authenticator` |
+| `shop-defaults.js`, `reset-authenticator.js`, `disconnect-shop.js` | The settings an invited shop starts with; `npm run reset-authenticator`; `npm run disconnect-shop` |
 | `conversation.js` | The customer conversation: menu, keywords, postcodes, bouquets, forms, handover |
+| `questions.js` | Wedding and funeral questions asked in the chat, one at a time, for shops without published Flows |
 | `florist.js`, `scheduler.js` | Optional phone alerts and relay; digest, nudges and window warnings |
 | `flows.js`, `templates.js`, `setup-meta.js` | Wedding and funeral forms, message templates, and `npm run setup` (`shop "Name"` creates them on the account in .env, as connecting a shop does; `status` lists them) |
 | `hours.js`, `delivery.js`, `time.js` | Opening hours, delivery by postcode, UK-time helpers |

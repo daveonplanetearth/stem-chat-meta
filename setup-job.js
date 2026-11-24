@@ -7,6 +7,7 @@
 // back to asking questions in the chat; any other failure stops it, puts the shop back where it was
 // and alerts David.
 
+import { saveFormsOutcome } from "./shop-setup.js";
 import { decryptToken, encryptToken } from "./tokens.js";
 
 export const SETUP_STEPS = [
@@ -26,7 +27,7 @@ const SYNC_WINDOW_HOURS = 24;
 const SOFT_STEPS = new Set(["sync_contacts", "sync_history", "flows_templates"]);
 
 // meta: from createMetaClient (meta.js). setUpFlowsAndTemplates({ shopName, wabaId, token }): creates the
-// shop's Flows and templates and returns { flowIds, templateNames }, plus { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
+// shop's Flows and templates and returns { flowIds, templateNames }, plus flowProblems and { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
 // onConnected(shopId): hooks for the server. now: replaceable in tests.
 export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = null, alert = () => {}, onConnected = () => {}, now = () => new Date() }) {
   const attemptToken = (attempt) =>
@@ -89,10 +90,18 @@ export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = 
       if (!setUpFlowsAndTemplates) return { result: { skipped: true } };
       const shopName = database.getShop(attempt.shop_id).name;
       const created = await setUpFlowsAndTemplates({ shopName, wabaId: attempt.waba_id, token: attemptToken(attempt) });
-      // Whatever was made is kept, even if something else couldn't be.
-      database.setConnectionSetup(attempt.shop_id, { flowIds: created.flowIds ?? {}, templateNames: created.templateNames ?? {} });
+      // Whatever was made is kept, even if something else couldn't be, and any problem is saved for
+      // the shop's WhatsApp tab, which offers Try again (shop-setup.js).
+      saveFormsOutcome(database, attempt.shop_id, created, now());
+      // Flows are optional (the chat asks instead), so Meta refusing them is news, not a failed step.
+      if (created.flowProblems) {
+        alert("flows_unpublished", attempt.shop_id, created.flowProblems.map((p) => p.error).join(" | "));
+      }
       if (created.error) return created;
-      return { result: { flowIds: created.flowIds, templateNames: created.templateNames } };
+      return {
+        result: { flowIds: created.flowIds, templateNames: created.templateNames },
+        requestId: created.flowProblems?.find((p) => p.requestId)?.requestId ?? null,
+      };
     },
 
     async finish(attempt) {

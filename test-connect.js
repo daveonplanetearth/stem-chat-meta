@@ -28,16 +28,18 @@ function setup({ status = "details_done" } = {}) {
     now: () => clock.now,
   };
   const session = { user: database.getUser(ownerId) };
-  async function call(method, path, body, as = session, forShop = shopId) {
+  // callWith(extra, …): the same, with more on ctx (e.g. retryForms).
+  async function callWith(extra, method, path, body, as = session, forShop = shopId) {
     const res = { status: null, body: null, writeHead(s) { this.status = s; }, end(b) { this.body = b; } };
     const req = { method };
     const handled = await handleConnect({
       req, res, url: new URL(`http://localhost${path}`), readBody: async () => Buffer.from(body ? JSON.stringify(body) : ""),
-      session: as, shopId: forShop, ctx,
+      session: as, shopId: forShop, ctx: { ...ctx, ...extra },
     });
     return { handled, status: res.status, json: res.body ? JSON.parse(res.body) : null };
   }
-  return { database, shopId, alerts, clock, call, session };
+  const call = (...args) => callWith({}, ...args);
+  return { database, shopId, alerts, clock, call, callWith, session };
 }
 
 let passed = 0;
@@ -149,6 +151,43 @@ await test("a shop that hasn't signed up, or is already connected, can't start",
   assert.equal((await connected.call("POST", "/api/whatsapp/connect/start")).json.error, "already_connected");
 });
 
+await test("after Meta disconnects the number, the owner can reconnect: the old connection is retired", async () => {
+  const s = setup({ status: "disconnected" });
+  s.database.saveConnection({ shopId: s.shopId, wabaId: "w1", phoneNumberId: "p1", tokenEncrypted: "x", keyId: "k1" });
+  s.database.setConnectionProblem(s.shopId, { health: "red", problem: "PRIMARY_INACTIVITY", statusBefore: "live" });
+  const r = await s.call("POST", "/api/whatsapp/connect/start");
+  assert.equal(r.status, 200);
+  assert.equal(s.database.activeConnection(s.shopId), null, "the red connection is retired, its token deleted");
+  assert.equal(s.database.connectionForNumber("p1"), null);
+  assert.equal(s.database.getAttempt(hashSecret(r.json.attemptId)).previous_status, "disconnected");
+});
+
+await test("npm run disconnect-shop removes the connection so the owner can connect again", async () => {
+  const { disconnectShop } = await import("./disconnect-shop.js");
+  const s = setup({ status: "connected" });
+  s.database.saveConnection({ shopId: s.shopId, wabaId: "w1", phoneNumberId: "p1", tokenEncrypted: "x", keyId: "k1" });
+  assert.deepEqual(disconnectShop(s.database, s.shopId), { found: true, disconnected: true, attemptCancelled: false, status: "signed_up" });
+  assert.equal(s.database.activeConnection(s.shopId), null, "the connection is retired, its token deleted");
+  assert.equal(s.database.auditLog()[0].action, "whatsapp_disconnected");
+  assert.equal((await s.call("POST", "/api/whatsapp/connect/start")).status, 200);
+
+  // A pop-up that was opened and closed (the shop stuck on connecting) is cancelled too.
+  assert.equal(disconnectShop(s.database, s.shopId).attemptCancelled, true);
+  assert.equal(s.database.latestAttempt(s.shopId).status, "cancelled");
+  assert.equal((await s.call("POST", "/api/whatsapp/connect/start")).status, 200, "no 30-minute wait");
+
+  // A set-up job still running, a live shop without --force, and an unknown shop are refused.
+  const running = setup();
+  const r = (await running.call("POST", "/api/whatsapp/connect/start")).json;
+  await running.call("POST", "/api/whatsapp/connect", { attemptId: r.attemptId, code: "c", event: finish() });
+  assert.equal(disconnectShop(running.database, running.shopId).refused, "setup_running");
+  const live = setup({ status: "live" });
+  assert.equal(disconnectShop(live.database, live.shopId).refused, "live");
+  assert.equal(live.database.getShop(live.shopId).status, "live");
+  assert.equal(disconnectShop(live.database, live.shopId, { force: true }).status, "signed_up");
+  assert.equal(disconnectShop(live.database, 99).found, false);
+});
+
 await test("status shows the stage, the connection and each set-up step's progress", async () => {
   const { call } = setup();
   assert.deepEqual((await call("GET", "/api/whatsapp/status")).json, { shopStatus: "details_done", connection: null, attempt: null });
@@ -204,6 +243,68 @@ await test("the Connect page: not set up, not the owner, connecting, connected, 
   assert.doesNotMatch(connected, /id="connect"/);
   assert.match(page({ attempt: { status: "failed" } }), /couldn't finish connecting last time/);
   assert.match(page({ attempt: { status: "cancelled" } }), /you can connect any time/);
+});
+
+await test("the Connect page explains a disconnection and offers Reconnect", () => {
+  const html = page({
+    shopStatus: "disconnected",
+    connection: { health: "red", problem: "PRIMARY_INACTIVITY", display_number: "447700900200", connected_at: "2026-11-20T10:00:00Z" },
+  });
+  assert.match(html, /Disconnected/);
+  assert.match(html, /hasn't been opened for a while/);
+  assert.match(html, /<button id="connect" type="button">Reconnect WhatsApp<\/button>/);
+  assert.match(page({ shopStatus: "disconnected", connection: { health: "red", problem: "SOMETHING_NEW" } }), /Meta disconnected the shop's number/);
+  assert.match(page({ isOwner: false, shopStatus: "disconnected", connection: { health: "red", problem: "CHANGE_NUMBER" } }), /number changed[\s\S]*Only the shop's owner/);
+});
+
+await test("Try again for the forms: the owner and the super-admin can, others can't, and the shop is rebuilt", async () => {
+  const s = setup({ status: "connected" });
+  const tried = [];
+  const rebuilt = [];
+  const outcomes = [{ ok: true, ready: false }, { ok: false, error: "busy" }, { ok: true, ready: true }];
+  const call = (as) => s.callWith({ retryForms: async (id) => (tried.push(id), outcomes.shift()), onFormsChanged: (id) => rebuilt.push(id) }, "POST", "/api/whatsapp/forms/retry", {}, as);
+
+  assert.deepEqual((await call()).json, { ok: true, ready: false });
+  assert.equal((await call()).json.error, "busy");
+  const admin = { user: s.database.getUser(s.database.createUser({ email: "david@example.com", role: "super_admin" })) };
+  assert.deepEqual((await call(admin)).json, { ok: true, ready: true });
+  assert.deepEqual(tried, [s.shopId, s.shopId, s.shopId]);
+  assert.deepEqual(rebuilt, [s.shopId, s.shopId]);
+
+  const stranger = { user: s.database.getUser(s.database.createUser({ shopId: s.database.createShop({ name: "Other" }), email: "x@example.com", role: "owner" })) };
+  assert.equal((await call(stranger)).status, 403);
+  s.database.setShopStatus(s.shopId, "connecting");
+  assert.equal((await call()).json.error, "in_progress");
+  assert.equal((await s.call("POST", "/api/whatsapp/forms/retry")).json.error, "not_configured", "no retry on this server");
+});
+
+await test("Flows are optional: the owner just sees how enquiries are handled; why they're missing is for the super-admin", () => {
+  const connected = { display_number: "447700900200", connected_at: "2026-11-23T08:43:43Z", flowIds: { funeral: "f" } };
+  const blocked = { at: "2026-11-23T08:44:12Z", kind: "verification", flows: ["Couldn't publish the wedding Flow: Integrity requirements not met. (code 139000, subcode 4233020) [trace trace-139]"], templates: [], health: [] };
+  const owner = page({ shopStatus: "connected", connection: connected, formsProblem: blocked });
+  assert.match(owner, /Wedding and funeral enquiries: customers are asked a few quick questions in the chat/);
+  assert.doesNotMatch(owner, /forms-problem|forms-details|id="retry-forms"|verif|139000|trace-139/, "nothing for the florist to fix");
+
+  const admin = page({ isOwner: false, shopStatus: "connected", connection: connected, formsProblem: { ...blocked, health: [{ entity: "BUSINESS", status: "LIMITED", reasons: ["Not <verified> (code 141010)"] }] } });
+  assert.match(admin, /Set-up details \(only you see this\)[\s\S]*Flows: not published\. Meta won't publish them because the business isn't verified/);
+  assert.match(admin, /code 139000, subcode 4233020\) \[trace trace-139\]/);
+  assert.match(admin, /BUSINESS LIMITED: Not &lt;verified&gt; \(code 141010\)/);
+  assert.match(admin, /id="retry-forms"/, "the super-admin can try again");
+  assert.doesNotMatch(admin, /forms-problem/, "no warning: Flows are a bonus");
+  assert.match(page({ isOwner: false, shopStatus: "connected", connection: { ...connected, flowIds: {} } }), /Flows: not published\. Not tried yet\./);
+
+  const ready = page({ shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } } });
+  assert.match(ready, /customers fill in a short WhatsApp form/);
+  assert.doesNotMatch(ready, /id="retry-forms"|forms-problem/);
+
+  // Templates Meta wouldn't take are still flagged to the owner, who can try again.
+  const templates = { ...blocked, kind: null, flows: [], templates: ["order_ready: Invalid parameter (code 100)"] };
+  const ownerTemplates = page({ shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } }, formsProblem: templates });
+  assert.match(ownerTemplates, /Some message templates weren't accepted[\s\S]*id="retry-forms"/);
+  assert.doesNotMatch(ownerTemplates, /order_ready/);
+  const adminTemplates = page({ isOwner: false, shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } }, formsProblem: templates });
+  assert.equal(adminTemplates.match(/id="retry-forms"/g).length, 1, "one Try again button");
+  assert.match(adminTemplates, /<details id="forms-details" open>[\s\S]*order_ready: Invalid parameter/);
 });
 
 console.log(`\n${passed} tests passed`);

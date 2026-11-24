@@ -44,3 +44,10 @@ export function formatTime12(hhmm) {
   const hour12 = h % 12 === 0 ? 12 : h % 12;
   return m === 0 ? `${hour12}${suffix}` : `${hour12}:${String(m).padStart(2, "0")}${suffix}`;
 }
+
+// After the shop replies in a chat (inbox, WhatsApp Business app or a reply to a phone alert), the
+// assistant stays quiet in that chat until this time: the shop's quiet hours, 12 by default (B4).
+export function quietUntil(settings, now = new Date()) {
+  const hours = Number(settings?.quietHoursAfterReply) || 12;
+  return new Date(now.getTime() + hours * 60 * 60 * 1000);
+}

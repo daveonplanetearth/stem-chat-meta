@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { hashSecret } from "./auth.js";
 import { SETUP_STEPS, createSetupJob } from "./setup-job.js";
+import { formsProblem } from "./shop-setup.js";
 import { openDatabase } from "./store.js";
 import { decryptToken, encryptToken, newTokenKey, parseTokenKeys } from "./tokens.js";
 
@@ -183,6 +184,7 @@ await test("the shop's Flows and templates are created and saved on its connecti
   const connection = s.database.activeConnection(s.shopId);
   assert.deepEqual(connection.flowIds, { wedding: "flow-w", funeral: "flow-f" });
   assert.deepEqual(connection.templateNames, { customerFollowUp: "customer_follow_up" });
+  assert.equal(formsProblem(s.database, s.shopId), null, "nothing to flag");
 });
 
 await test("if the Flows or templates can't all be made, what was made is kept and the shop still connects", async () => {
@@ -194,6 +196,24 @@ await test("if the Flows or templates can't all be made, what was made is kept a
   assert.deepEqual(s.database.activeConnection(s.shopId).flowIds, { wedding: "flow-w" });
   assert.equal(s.database.getShop(s.shopId).status, "connected");
   assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /flows_templates/.test(a.detail)));
+  assert.deepEqual(formsProblem(s.database, s.shopId).templates, ["Couldn't submit templates: order_ready: Invalid parameter"], "saved for the WhatsApp tab's notice");
+});
+
+await test("a Flow Meta won't publish (139000) doesn't fail the step, as Flows are optional; David is told, with Meta's trace ID on the step", async () => {
+  const s = setup({
+    setUpFlowsAndTemplates: async () => ({
+      flowIds: { funeral: "flow-f" }, templateNames: { customerFollowUp: "customer_follow_up" },
+      flowProblems: [{ error: "Couldn't publish the wedding Flow: Integrity requirements not met. (code 139000, subcode 4233020)", code: 139000, subcode: 4233020, requestId: "trace-139" }],
+      health: [],
+    }),
+  });
+  await s.job.runDue();
+  assert.deepEqual(s.steps().slice(5), [["flows_templates", "done"], ["finish", "done"]]);
+  assert.equal(formsProblem(s.database, s.shopId).kind, "blocked");
+  assert.ok(s.alerts.some((a) => a.kind === "flows_unpublished" && /139000/.test(a.detail)));
+  assert.ok(!s.alerts.some((a) => a.kind === "step_failed"));
+  const step = s.database.stepsForAttempt(hashSecret("attempt-1")).find((st) => st.step === "flows_templates");
+  assert.equal(step.meta_request_id, "trace-139");
 });
 
 console.log(`\n${passed} tests passed`);

@@ -16,7 +16,10 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
   const connection = database.activeConnection(shopId);
   let accessToken = null;
   let problem = null;
-  if (connection?.token_encrypted) {
+  if (connection?.health === "red") {
+    // Meta has disconnected the number: nothing is sent until it's reconnected.
+    problem = `Shop ${shopId}'s WhatsApp is disconnected (${connection.problem ?? "unknown reason"})`;
+  } else if (connection?.token_encrypted) {
     try {
       if (!keys) throw new Error("TOKEN_KEYS isn't set");
       accessToken = decryptToken({ tokenEncrypted: connection.token_encrypted, keyId: connection.key_id }, keys, shopId);

@@ -22,6 +22,21 @@ const SCRIPT = `
   var button = document.getElementById("connect");
   var panel = document.getElementById("progress");
   var message = document.getElementById("message");
+  var retry = document.getElementById("retry-forms");
+  if (retry) retry.addEventListener("click", function () {
+    retry.disabled = true;
+    retry.textContent = "Trying…";
+    post("/api/whatsapp/forms/retry").then(function (r) {
+      if (r.ok) return location.reload();
+      retry.disabled = false;
+      retry.textContent = "Try again";
+      show(r.message, "err");
+    }).catch(function () {
+      retry.disabled = false;
+      retry.textContent = "Try again";
+      show("Couldn't reach Stem Chat. Check your connection and try again.", "err");
+    });
+  });
   if (!button && !panel) return;
 
   function show(text, kind) {
@@ -125,15 +140,83 @@ function explainer() {
     </section>`;
 }
 
+// Why Meta disconnected a number (account_update reasons), in plain words with the next step.
+export const DISCONNECT_REASONS = {
+  PRIMARY_INACTIVITY: "The WhatsApp Business app on the shop phone hasn't been opened for a while. Open it on the phone, then reconnect.",
+  COMPANION_INACTIVITY: "A linked device hasn't been used for a while. Open the WhatsApp Business app on the shop phone, then reconnect.",
+  ACCOUNT_DISCONNECTED: `The number was disconnected from ${PRODUCT} in WhatsApp Business. Reconnect to carry on.`,
+  BUSINESS_DOWNGRADE: "The WhatsApp Business account changed and was disconnected. Reconnect to carry on.",
+  CHANGE_NUMBER: "The shop's WhatsApp number changed. Reconnect with the new number.",
+  USER_RE_REGISTERED: "WhatsApp was set up again on the shop phone. Reconnect to carry on.",
+  ACCOUNT_OFFBOARDED: `${PRODUCT} was removed from your WhatsApp Business account. Reconnect to carry on.`,
+};
+
 // state: { shopStatus, connection, attempt, steps, configured, isOwner }
-export function renderConnectPage({ settings, waiting = 0, account = null, shopStatus, connection, attempt, steps = [], configured, isOwner }) {
+// On the Connected card. Flows are optional: without them customers are asked the questions in the
+// chat, so the owner just sees which, and is only warned about templates Meta wouldn't take.
+// formsProblem is the saved problem (shop-setup.js), if any. Why the Flows weren't published, Meta's
+// own words, codes and trace IDs, and Try again, are for the super-admin only.
+const FLOWS_WHY = {
+  verification: "Meta won't publish them because the business isn't verified (health check 141010).",
+  blocked: "Meta blocked publishing (139000) without saying why. WhatsApp Manager may show a banner.",
+  other: "Meta didn't publish them.",
+};
+
+function formsNotice(connection, formsProblem, isOwner) {
+  const formsReady = Boolean(connection.flowIds?.wedding && connection.flowIds?.funeral);
+  const templates = formsProblem?.templates ?? [];
+  const flows = formsProblem?.flows ?? [];
+  const how = `<p class="muted">Wedding and funeral enquiries: ${
+    formsReady ? "customers fill in a short WhatsApp form." : "customers are asked a few quick questions in the chat."
+  }</p>`;
+  const warning = templates.length
+    ? `<div class="notice err" id="forms-problem">
+        <strong>Some message templates weren't accepted</strong>
+        <p>Meta didn't accept everything ${PRODUCT} set up on your WhatsApp account. We've told the ${PRODUCT} team. You can also press Try again.</p>
+        ${isOwner ? `<p><button id="retry-forms" type="button">Try again</button></p>` : ""}
+      </div>`
+    : "";
+  if (isOwner) return how + warning;
+
+  const health = (formsProblem?.health ?? []).map((h) => `${h.entity} ${h.status}: ${h.reasons.join(" ") || "no reason given"}`);
+  const said = [...flows, ...templates, ...health];
+  const flowsLine = formsReady
+    ? "Flows: published."
+    : `Flows: not published. ${FLOWS_WHY[formsProblem?.kind] ?? "Not tried yet."} Try again once that's sorted.`;
+  const at = formsProblem
+    ? `<p class="muted">Last tried ${esc(new Date(formsProblem.at).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }))}.</p>`
+    : "";
+  return `${how}${warning}<details id="forms-details"${templates.length ? " open" : ""}>
+      <summary class="muted">Set-up details (only you see this)</summary>
+      <p>${esc(flowsLine)}</p>
+      ${said.length ? `<ul>${said.map((d) => `<li><code>${esc(d)}</code></li>`).join("")}</ul>` : ""}${at}
+      <p><button id="retry-forms" type="button">Try again</button></p>
+    </details>`;
+}
+
+export function renderConnectPage({ settings, waiting = 0, account = null, shopStatus, connection, attempt, steps = [], configured, isOwner, formsProblem = null }) {
   let body;
-  if (connection && shopStatus !== "connecting") {
+  const disconnected = connection?.health === "red";
+  const action = (label) =>
+    !configured
+      ? `<div class="notice err">Connecting WhatsApp isn't set up on this server yet.</div>`
+      : !isOwner
+        ? `<p class="muted">Only the shop's owner can connect WhatsApp.</p>`
+        : `<p><button id="connect" type="button">${label}</button></p>`;
+  if (disconnected && attempt?.status !== "running") {
+    body = `<section class="card">
+        <h2>Disconnected <span class="pill off">WhatsApp</span></h2>
+        <p>${esc(DISCONNECT_REASONS[connection.problem] ?? "Meta disconnected the shop's number. Reconnect to carry on.")}</p>
+        <p class="muted">Until then, messages to +${esc(connection.display_number ?? "")} aren't answered by ${PRODUCT}. Your settings and inbox are kept.</p>
+        ${action("Reconnect WhatsApp")}
+      </section>`;
+  } else if (connection && shopStatus !== "connecting") {
     body = `<section class="card">
         <h2>Connected <span class="pill on">WhatsApp</span></h2>
         <p><strong>+${esc(connection.display_number ?? "")}</strong>${connection.verified_name ? ` · ${esc(connection.verified_name)}` : ""}</p>
         <p class="muted">Connected ${esc(new Date(connection.connected_at).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }))}.
           Next, you'll send a test message from your own phone and go live (coming soon).</p>
+        ${formsNotice(connection, formsProblem, isOwner)}
       </section>`;
   } else if (attempt?.status === "running") {
     body = `<section class="card" id="progress">
@@ -148,12 +231,7 @@ export function renderConnectPage({ settings, waiting = 0, account = null, shopS
         : attempt?.status === "cancelled"
           ? `<div class="notice ok">No problem, you can connect any time.</div>`
           : "";
-    const action = !configured
-      ? `<div class="notice err">Connecting WhatsApp isn't set up on this server yet.</div>`
-      : !isOwner
-        ? `<p class="muted">Only the shop's owner can connect WhatsApp.</p>`
-        : `<p><button id="connect" type="button">Connect WhatsApp</button></p>`;
-    body = `${lastTry}${explainer()}<section class="card"><h2>Ready?</h2>${action}</section>`;
+    body = `${lastTry}${explainer()}<section class="card"><h2>Ready?</h2>${action("Connect WhatsApp")}</section>`;
   }
 
   return page(

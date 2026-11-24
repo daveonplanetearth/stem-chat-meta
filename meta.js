@@ -31,10 +31,15 @@ export function createMetaClient({ appId, appSecret, graphVersion = "v23.0", fet
     const requestId = data.error?.fbtrace_id ?? response.headers?.get?.("x-fb-trace-id") ?? null;
     if (response.ok && !data.error) return { ok: true, data, requestId, error: null, retryable: false };
 
+    // code and subcode are kept apart too, for recognising known problems and for Meta's support.
     const e = data.error ?? {};
     const retryable = response.status >= 500 || RETRYABLE_CODES.has(e.code) || e.is_transient === true;
     const message = e.error_user_msg || e.message || `Meta said ${response.status}`;
-    return { ok: false, data, requestId, error: `${message}${e.code ? ` (code ${e.code})` : ""}`, retryable };
+    const codes = [e.code ? `code ${e.code}` : null, e.error_subcode ? `subcode ${e.error_subcode}` : null].filter(Boolean).join(", ");
+    return {
+      ok: false, data, requestId, error: `${message}${codes ? ` (${codes})` : ""}`, retryable,
+      code: e.code ?? null, subcode: e.error_subcode ?? null,
+    };
   }
 
   return {
@@ -92,6 +97,12 @@ export function createMetaClient({ appId, appSecret, graphVersion = "v23.0", fet
 
     publishFlow(flowId, token) {
       return call("POST", `/${encodeURIComponent(flowId)}/publish`, { token });
+    },
+
+    // Whether Meta lets the account (and its business and our app) send messages, with Meta's reasons
+    // and suggested fixes when it doesn't: data.health_status.entities[].errors / additional_info.
+    healthStatus(nodeId, token) {
+      return call("GET", `/${encodeURIComponent(nodeId)}`, { token, query: { fields: "health_status" } });
     },
 
     // data.data: [{ name, status, category, language }].

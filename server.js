@@ -14,13 +14,14 @@ import { handleAccount, requireAccount } from "./account.js";
 import { handleAdmin } from "./admin.js";
 import { createAuth } from "./auth.js";
 import { STEP_LABELS, handleConnect } from "./connect.js";
+import { applyAccountUpdate, applyTemplateStatus } from "./coexistence.js";
 import { renderConnectPage } from "./connect-page.js";
 import { detailsComplete } from "./details.js";
 import { importDemoShop } from "./demo-import.js";
 import { emailSenderFromEnv } from "./email.js";
 import { createMetaClient } from "./meta.js";
 import { createSetupJob } from "./setup-job.js";
-import { createShopSetup } from "./shop-setup.js";
+import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js";
 import { isOpenNow } from "./hours.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
@@ -37,7 +38,7 @@ const {
   TOKEN_KEYS = "",
   GRAPH_VERSION = "v23.0",
   DB_PATH = "data/florist.db",
-  MESSAGE_RETENTION_DAYS = "30",
+  MESSAGE_RETENTION_DAYS = "365",
   GREETING_GAP_HOURS = "12",
   TEST_MODE = "false",
   FLOW_MODE = "draft",
@@ -156,11 +157,12 @@ function alertDavid(kind, shopId, detail) {
 
 // The background job that finishes connecting a shop after Meta's pop-up (setup-job.js).
 const meta = createMetaClient({ appId: META_APP_ID, appSecret: APP_SECRET, graphVersion: GRAPH_VERSION });
+const setUpFlowsAndTemplates = createShopSetup({ meta, templateLanguage: TEMPLATE_LANGUAGE });
 const setupJob = createSetupJob({
   database,
   keys,
   meta,
-  setUpFlowsAndTemplates: createShopSetup({ meta, templateLanguage: TEMPLATE_LANGUAGE }),
+  setUpFlowsAndTemplates,
   alert: alertDavid,
   // A newly connected (or failed) shop's context is rebuilt, so it uses its new number straight away.
   onConnected: (id) => shops.delete(id),
@@ -173,6 +175,10 @@ const connectContext = {
   signupConfig: { appId: META_APP_ID, configId: META_CONFIG_ID, graphVersion: GRAPH_VERSION, extras: signupExtras },
   alert: alertDavid,
   onQueued: () => setupJob.runDue().catch((err) => console.error("Set-up job failed:", err)),
+  // The WhatsApp tab's Try again for the forms and templates; the shop's context is then rebuilt so
+  // newly published forms are used straight away.
+  retryForms: keys ? createFormsRetry({ database, keys, setUpFlowsAndTemplates }) : null,
+  onFormsChanged: (id) => shops.delete(id),
 };
 
 // Behind a host's proxy, requests arrive over HTTPS even though the server sees plain HTTP.
@@ -277,6 +283,18 @@ const webhookContext = {
     const connection = database.connectionForNumber(phoneNumberId);
     return connection ? shop(connection.shop_id) : null;
   },
+  // Account events (disconnects, template approvals) name the WhatsApp account instead.
+  shopIdForWaba: (wabaId) => database.connectionForWaba(wabaId)?.shop_id ?? null,
+  accountEvent(field, shopId, value) {
+    const apply = field === "account_update" ? applyAccountUpdate : applyTemplateStatus;
+    apply(database, shopId, value, { alert: alertDavid });
+    shops.delete(shopId); // so a disconnected shop stops sending straight away
+  },
+  historyImported(shopId, { declined, complete }) {
+    const seen = new Set(database.shopEvents(shopId).map((e) => e.event));
+    if (declined && !seen.has("history_declined")) database.shopEvent(shopId, "history_declined");
+    if (complete && !seen.has("history_imported")) database.shopEvent(shopId, "history_imported");
+  },
 };
 
 // What the Admin Console and inbox need for one shop.
@@ -318,6 +336,7 @@ function adminContextFor(id) {
         steps: attempt ? database.stepsForAttempt(attempt.id_hash).map((st) => ({ label: STEP_LABELS[st.step] ?? st.step, status: st.status })) : [],
         configured: Boolean(META_APP_ID && META_CONFIG_ID),
         isOwner: !common.account?.superAdmin,
+        formsProblem: formsProblem(database, id),
       });
     },
   };

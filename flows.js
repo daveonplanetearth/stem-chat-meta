@@ -274,6 +274,7 @@ const FIELD_LABELS = {
   tribute: "Tribute",
   inMemoryOf: "In memory of",
   cardMessage: "Card message",
+  message: "Their message",
 };
 
 // Lines like "Date: Monday 14 June 2027" for every answered field.

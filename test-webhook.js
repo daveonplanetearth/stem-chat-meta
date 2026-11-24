@@ -199,6 +199,32 @@ await test("replies typed in the WhatsApp Business app are recorded once, as the
   assert.equal(sent.length, 0);
 });
 
+await test("a reply typed in the app is marked as from the app and quiets the assistant for the shop's quiet hours", async () => {
+  const store = newShopStore();
+  const { ctx } = fakeCtx(store, { getSettings: () => ({ ...settings, quietHoursAfterReply: 3 }) });
+  const before = Date.now();
+  await quiet(() => handleEvent(event({ message_echoes: [{ from: "447700900100", to: CUSTOMER, id: "wamid.echo9", type: "text", text: { body: "Hi!" } }] }), ctx));
+  const [message] = store.conversationMessages(CUSTOMER);
+  assert.deepEqual([message.sender, message.origin], ["team", "app"]);
+  const quietFor = new Date(store.getState(CUSTOMER).handover_until).getTime() - before;
+  assert.ok(quietFor >= 3 * 3600_000 - 1000 && quietFor <= 3 * 3600_000 + 1000);
+});
+
+await test("two deliveries for the same chat at once are handled in turn, so replies don't overtake each other", async () => {
+  const store = newShopStore();
+  const { ctx, sent } = fakeCtx(store, {
+    // A slow postcode lookup: without handling the chat in turn, the second message overtakes it.
+    deliveryLookups: {
+      postcode: async (pc) => (await new Promise((r) => setTimeout(r, 50)), { postcode: pc, outcode: "RH13", area: "Horsham" }),
+      outcode: async () => null,
+    },
+  });
+  await quiet(() => Promise.all([handleEvent(textFrom(CUSTOMER, "Can you deliver to RH13 1EE?"), ctx), handleEvent(textFrom(CUSTOMER, "thanks"), ctx)]));
+  const toCustomer = sent.filter((r) => r.to === CUSTOMER);
+  assert.match(toCustomer[0].body ?? "", /deliver/i, "the delivery answer comes first");
+  assert.ok(toCustomer.filter((r) => r.kind === "list").length <= 1, "at most one welcome menu");
+});
+
 await test("delivery statuses are logged without saving or sending anything", async () => {
   const store = newShopStore();
   const { ctx, sent } = fakeCtx(store);

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { detectIntent, findProductMention, handleIncoming, menuMessage } from "./conversation.js";
 import { formatOpeningHours } from "./hours.js";
+import { QUESTIONS, questionMessage } from "./questions.js";
 import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
@@ -18,19 +19,24 @@ const tuesday10am = new Date("2026-10-20T09:00:00Z");
 const saturday6pm = new Date("2026-10-24T17:00:00Z");
 
 let counter = 0;
-function makeChat({ allowReset = false } = {}) {
+function makeChat({ allowReset = false, floristEnabled = false } = {}) {
   const store = newShopStore();
   const contact = { profile: { name: "Emma" } };
   const from = "447700900001";
+  const options = { allowReset, floristEnabled };
   return {
     store,
     async say(text, now) {
       const message = { from, id: `wamid.${++counter}`, type: "text", text: { body: text } };
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options: { allowReset } });
+      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
     },
     async tap(id, title, now, kind = "list_reply") {
       const message = { from, id: `wamid.${++counter}`, type: "interactive", interactive: { type: kind, [kind]: { id, title } } };
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options: { allowReset } });
+      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
+    },
+    async photo(caption, now) {
+      const message = { from, id: `wamid.${++counter}`, type: "image", image: { id: "media-1", caption } };
+      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
     },
     async resend(message, now) {
       return handleIncoming({ message, contact, settings, store, now, deliveryLookups });
@@ -103,20 +109,131 @@ await test("tapping Delivery asks for the postcode, then checks it", async () =>
   assert.match(answer.body, /delivery today/);
 });
 
-await test("wedding enquiry hands over to the team and goes quiet", async () => {
-  const chat = makeChat();
-  const [reply] = await chat.say("Do you do weddings?", tuesday10am);
-  assert.match(reply.body, /Congratulations/);
+const later = (minutes) => new Date(tuesday10am.getTime() + minutes * 60 * 1000);
+const enquiryOf = (chat) => chat.store.openEnquiries()[0];
+
+await test("without a Flow, a wedding enquiry is asked one question at a time, then handed to the team with the answers", async () => {
+  const chat = makeChat({ floristEnabled: true });
+  const [first] = await chat.say("Do you do weddings?", tuesday10am);
+  assert.equal(first.kind, "list");
+  assert.match(first.body, /^Congratulations![\s\S]*What's the occasion\?$/);
+  assert.equal(enquiryOf(chat).type, "wedding", "the inbox shows it straight away");
+  assert.equal(chat.store.getState("447700900001").handover_until, null, "still answering, not handed over");
+
+  const [date] = await chat.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  assert.match(date.body, /What's the date/);
+  assert.deepEqual(date.buttons, [{ id: "q:skip", title: "Not sure yet" }]);
+  const [venue] = await chat.say("Saturday 14 June 2027", tuesday10am);
+  assert.match(venue.body, /venue/);
+  const [budget] = await chat.say("Leonardslee", tuesday10am);
+  assert.equal(budget.kind, "list");
+  const [ideas] = await chat.say("£500 to £1,000", tuesday10am); // typed, matching an option
+  assert.match(ideas.body, /colours/);
+  const [thanks, alert, ...rest] = await chat.say("Blush pinks and lots of greenery", tuesday10am);
+  assert.match(thanks.body, /Thank you, Emma! We've got your details/);
+  assert.equal(alert.to, "florist");
+  assert.match(alert.body, /Wedding enquiry[\s\S]*Event: Wedding\nDate: Saturday 14 June 2027\nVenue: Leonardslee\nBudget: £500 to £1,000\nIdeas: Blush pinks and lots of greenery/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(enquiryOf(chat).details, { eventType: "Wedding", date: "Saturday 14 June 2027", venue: "Leonardslee", budget: "£500 to £1,000", ideas: "Blush pinks and lots of greenery" });
   assert.equal(chat.store.getState("447700900001").handover_reason, "wedding");
-  const details = await chat.say("It's on 14 June at Leonardslee", tuesday10am);
-  assert.deepEqual(details, []);
+  const after = await chat.say("Thanks!", tuesday10am);
+  assert.deepEqual(after.map((m) => m.to), ["florist"], "then the team takes over: passed on, no automatic reply");
 });
 
-await test("funeral choice replies gently and hands over", async () => {
+await test("funeral questions are gentle, can be skipped, and a typed answer that isn't an option is kept as typed", async () => {
   const chat = makeChat();
-  const [reply] = await chat.tap("funeral", "Funeral flowers", tuesday10am);
-  assert.match(reply.body, /sorry for your loss/);
+  const [first] = await chat.tap("funeral", "Funeral flowers", tuesday10am);
+  assert.match(first.body, /^We're so sorry for your loss[\s\S]*When is the funeral\?$/);
+  await chat.tap("q:skip", "Not sure yet", tuesday10am);
+  const [tribute] = await chat.say("Co-op Funeralcare", tuesday10am);
+  assert.equal(tribute.kind, "list");
+  assert.ok(tribute.sections[0].rows.some((r) => r.title === "Flowers for the home"), "row titles fit WhatsApp's 24 characters");
+  await chat.tap("q:tribute:wreath", "Wreath", tuesday10am);
+  await chat.say("about £80", tuesday10am);
+  const [thanks] = await chat.tap("q:skip", "Later", tuesday10am, "button_reply");
+  assert.match(thanks.body, /Thank you, Emma\. We've got everything we need for now/);
+  assert.deepEqual(enquiryOf(chat).details, { date: null, funeralDirector: "Co-op Funeralcare", tribute: "Wreath", budget: "about £80", cardMessage: null });
   assert.equal(chat.store.getState("447700900001").handover_reason, "funeral");
+});
+
+await test("a tap on an earlier question's options changes that answer, and the current question is asked again", async () => {
+  const chat = makeChat();
+  await chat.say("Do you do weddings?", tuesday10am);
+  await chat.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  const [again] = await chat.tap("q:eventType:party", "Engagement or party", tuesday10am);
+  assert.match(again.body, /What's the date/);
+  assert.deepEqual(enquiryOf(chat).details, { eventType: "Engagement or party" });
+});
+
+await test("off script, the questions stop and what they've said so far goes to the team", async () => {
+  // Asking for a person.
+  const person = makeChat({ floristEnabled: true });
+  await person.say("Do you do weddings?", tuesday10am);
+  await person.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  const [handed, alert] = await person.say("Can I just speak to someone?", tuesday10am);
+  assert.match(handed.body, /^Thanks, Emma\. I've passed this on/);
+  assert.match(alert.body, /Event: Wedding[\s\S]*They stopped part-way through the questions/);
+  assert.equal(person.store.getState("447700900001").handover_reason, "wedding");
+
+  // Everything in one long message.
+  const long = makeChat();
+  await long.say("Do you do weddings?", tuesday10am);
+  const story = "Hi! We're getting married on 14 June 2027 at Leonardslee, about 80 guests, budget around a thousand pounds, and we love blush pinks with lots of greenery and some white roses.";
+  await long.say(story, tuesday10am);
+  assert.deepEqual(enquiryOf(long).details, { message: story });
+
+  // A photo, except at the ideas question, where it's the answer.
+  const photo = makeChat({ floristEnabled: true });
+  await photo.tap("funeral", "Funeral flowers", tuesday10am);
+  const [, , forwarded] = await photo.photo("", tuesday10am);
+  assert.equal(forwarded.to, "florist", "the photo is passed on");
+  const ideas = makeChat({ floristEnabled: true });
+  await ideas.say("Do you do weddings?", tuesday10am);
+  await ideas.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  await ideas.tap("q:skip", "Not sure yet", tuesday10am);
+  await ideas.tap("q:skip", "Not decided yet", tuesday10am);
+  await ideas.tap("q:budget:unsure", "Not sure yet", tuesday10am);
+  const [thanks, alert2, photoOn] = await ideas.photo("Like this", tuesday10am);
+  assert.match(thanks.body, /We've got your details/);
+  assert.match(alert2.body, /Ideas: Like this/);
+  assert.equal(photoOn.to, "florist");
+});
+
+await test("'menu' ends the questions; a day later, or once the team has answered, they're over", async () => {
+  const chat = makeChat();
+  await chat.say("Do you do weddings?", tuesday10am);
+  const [menu] = await chat.say("menu", tuesday10am);
+  assert.equal(menu.kind, "list");
+  assert.equal(chat.store.getState("447700900001").awaiting, null);
+
+  const old = makeChat();
+  await old.say("Do you do weddings?", tuesday10am);
+  const replies = await old.say("Are you open tomorrow?", later(25 * 60));
+  assert.match(replies[0].body, /Our opening hours/, "not taken as the occasion");
+
+  const answered = makeChat();
+  await answered.say("Do you do weddings?", tuesday10am);
+  answered.store.markAnswered("447700900001", later(1));
+  const [hours] = await answered.say("Are you open tomorrow?", later(2));
+  assert.match(hours.body, /Our opening hours/);
+});
+
+await test("every question fits WhatsApp's limits", () => {
+  for (const [type, { steps }] of Object.entries(QUESTIONS)) {
+    steps.forEach((step, i) => {
+      const m = questionMessage(type, step, i === 0);
+      if (m.kind === "buttons") {
+        assert.ok(m.buttons.length <= 3);
+        for (const b of m.buttons) assert.ok(b.title.length <= 20, `button too long: ${b.title}`);
+      } else {
+        assert.ok(m.button.length <= 20);
+        const rows = m.sections.flatMap((s) => s.rows);
+        assert.ok(rows.length <= 10);
+        for (const r of rows) assert.ok(r.title.length <= 24 && r.id.length <= 200, `row too long: ${r.title}`);
+      }
+      assert.ok(m.body.length <= 1024);
+    });
+  }
 });
 
 await test("'menu' brings the menu back and ends the handover", async () => {

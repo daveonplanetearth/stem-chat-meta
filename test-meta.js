@@ -124,4 +124,22 @@ await test("Flows and templates are listed, created, uploaded and published with
   assert.equal(JSON.parse(await meta.requests[2].form.get("file").text()).version, "6.3");
 });
 
+await test("Meta's error code, subcode and trace ID are kept, and the account's health can be asked for", async () => {
+  const meta = fakeMeta([
+    { status: 400, body: { error: { message: "Blocked by Integrity", error_user_msg: "Integrity requirements not met.", code: 139000, error_subcode: 4233020, fbtrace_id: "trace-139" } } },
+    { status: 200, body: { id: "waba-1", health_status: { can_send_message: "AVAILABLE", entities: [] } } },
+  ]);
+  const refused = await meta.client.publishFlow("flow-1", "t");
+  assert.equal(refused.error, "Integrity requirements not met. (code 139000, subcode 4233020)");
+  assert.equal(refused.code, 139000);
+  assert.equal(refused.subcode, 4233020);
+  assert.equal(refused.requestId, "trace-139");
+  assert.equal(refused.retryable, false);
+
+  await meta.client.healthStatus("waba-1", "t");
+  assert.equal(meta.requests[1].url.pathname, "/v23.0/waba-1");
+  assert.equal(meta.requests[1].url.searchParams.get("fields"), "health_status");
+  assert.equal(meta.requests[1].auth, "Bearer t");
+});
+
 console.log(`\n${passed} tests passed`);

@@ -105,6 +105,47 @@ await test("list puts waiting conversations first, hides the florist, and labels
   assert.equal(list[1].previewFrom, "customer");
 });
 
+await test("a new customer is tagged for 3 days and highlighted until the team replies; a regular from before Stem Chat isn't new", async () => {
+  const store = newShopStore();
+  await customerSays(store, CUSTOMER, "Hello, first time here", tuesday10am);
+  // A regular whose past chats were imported when the shop connected.
+  store.saveMessage({ id: "h1", waId: OTHER, direction: "in", type: "text", body: "Thanks for the roses!", at: new Date(tuesday10am.getTime() - 60 * 24 * HOUR), sender: "customer", origin: "history" });
+  await customerSays(store, OTHER, "Hi again", tuesday10am, "Ann Lee");
+  const flags = () => Object.fromEntries(conversationList(store, { now: tuesday10am }).map((c) => [c.waId, [c.newCustomer, c.highlight]]));
+  assert.deepEqual(flags(), { [CUSTOMER]: [true, true], [OTHER]: [false, false] });
+
+  store.saveMessage({ id: "t1", waId: CUSTOMER, direction: "out", type: "text", body: "Welcome!", at: tuesday10am, sender: "team" });
+  assert.deepEqual(flags()[CUSTOMER], [true, false], "still new, no longer highlighted once replied to");
+  const [c] = conversationList(store, { now: new Date(tuesday10am.getTime() + 4 * 24 * HOUR), days: 30 }).filter((x) => x.waId === CUSTOMER);
+  assert.equal(c.newCustomer, false, "after 3 days they're not new");
+});
+
+await test("unread: customer messages since the shop last had the conversation open or replied; the super-admin looking doesn't count", async () => {
+  const store = newShopStore();
+  // The inbox marks it read at the real time, so these are around now.
+  const start = Date.now() - 60 * 60 * 1000;
+  const at = (minutes) => new Date(start + minutes * 60 * 1000);
+  // Imported past chats are never unread.
+  store.saveMessage({ id: "h1", waId: CUSTOMER, direction: "in", type: "text", body: "Old", at: at(-60 * 24 * 30), sender: "customer", origin: "history" });
+  await customerSays(store, CUSTOMER, "Hello", at(0));
+  await customerSays(store, CUSTOMER, "Do you have tulips?", at(1));
+  const unread = () => conversationList(store, { now: at(10) }).find((c) => c.waId === CUSTOMER).unread;
+  assert.equal(unread(), 2, "the assistant's replies don't mark it read");
+
+  const { ctx } = fakeCtx(store);
+  await call({ ...ctx, account: { superAdmin: true } }, "GET", `/admin/api/conversations/${CUSTOMER}?seen=1`);
+  assert.equal(unread(), 2, "the super-admin looking in");
+  await call(ctx, "GET", `/admin/api/conversations/${CUSTOMER}`);
+  assert.equal(unread(), 2, "loaded in a hidden tab");
+  await call(ctx, "GET", `/admin/api/conversations/${CUSTOMER}?seen=1`);
+  assert.equal(unread(), 0);
+
+  await customerSays(store, CUSTOMER, "Also roses?", at(70));
+  assert.equal(conversationList(store, { now: at(71) })[0].unread, 1);
+  store.saveMessage({ id: "app1", waId: CUSTOMER, direction: "out", type: "text", body: "Yes!", at: at(72), sender: "team", origin: "app" });
+  assert.equal(conversationList(store, { now: at(73) })[0].unread, 0, "replied from the WhatsApp Business app");
+});
+
 await test("waiting conversations preview what the customer said, not the assistant's reply", async () => {
   const store = newShopStore();
   await customerSays(store, CUSTOMER, "Hi, do you have sunflowers this week?", tuesday10am);
@@ -157,6 +198,16 @@ await test("replying sends from the shop, marks it answered and pauses the assis
   assert.deepEqual(sent, [{ waId: CUSTOMER, kind: "text", body: "Hi Emma!", sender: "team" }]);
   assert.equal(waitingCount(store), 0);
   assert.equal(store.getState(CUSTOMER).handover_reason, "team_replied");
+});
+
+await test("after an inbox reply the assistant stays quiet for the shop's quiet hours", async () => {
+  const store = newShopStore();
+  await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
+  const { ctx } = fakeCtx(store, { getSettings: () => ({ ...settings, quietHoursAfterReply: 6 }) });
+  const before = Date.now();
+  await call(ctx, "POST", `/admin/api/conversations/${CUSTOMER}/reply`, { text: "On it!" });
+  const quietFor = new Date(store.getState(CUSTOMER).handover_until).getTime() - before;
+  assert.ok(quietFor >= 6 * HOUR - 1000 && quietFor <= 6 * HOUR + 1000, `quiet for ${quietFor / HOUR} hours`);
 });
 
 await test("replies are refused when empty, when the window has closed, or without the inbox header", async () => {
@@ -233,6 +284,14 @@ await test("photos are shown through the server, and missing ones give a 404", a
   assert.equal((await call(ctx, "GET", "/admin/media/media.missing", null, {})).status, 404);
   assert.equal((await call(ctx, "GET", "/admin/media/a%2Fb", null, {})).status, 404, "odd IDs are refused");
   assert.equal((await call(ctx, "GET", "/admin/media/../secret", null, {})).handled, false, "paths outside /admin/media aren't served");
+});
+
+await test("the conversation says which messages came from the app or from history", async () => {
+  const store = newShopStore();
+  store.saveMessage({ id: "h1", waId: CUSTOMER, direction: "in", type: "text", body: "Old", at: new Date(Date.now() - 48 * HOUR), origin: "history" });
+  recordAppEcho(store, { to: CUSTOMER, id: "e1", type: "text", text: { body: "From the phone" } });
+  const detail = conversationDetail(store, CUSTOMER);
+  assert.deepEqual(detail.messages.map((m) => m.origin), ["history", "app"]);
 });
 
 await test("replies typed in the WhatsApp Business app are recorded once, as the team", async () => {

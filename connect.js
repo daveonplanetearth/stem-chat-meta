@@ -2,6 +2,7 @@
 //   POST /api/whatsapp/connect/start   gives the page a one-time attempt ID and the pop-up's settings
 //   POST /api/whatsapp/connect         { attemptId, code, event }: what Meta's pop-up returned
 //   GET  /api/whatsapp/status          the shop's stage, its connection, and the set-up job's progress
+//   POST /api/whatsapp/forms/retry     sets up the Flows and templates again (owner or super-admin)
 // The set-up itself runs afterwards as a background job (setup-job.js).
 
 import crypto from "node:crypto";
@@ -34,6 +35,8 @@ const MESSAGES = {
   number_taken: "This number is already connected to another Stem Chat shop. We've told David and he'll be in touch.",
   failed: "Meta couldn't finish connecting your number. Please try again.",
   owners_only: "Only the shop's owner can connect WhatsApp.",
+  not_connected: "Connect WhatsApp first.",
+  busy: "Already trying. Give it a minute.",
 };
 
 // ctx: { database, keys, signupConfig: { appId, configId, graphVersion, extras }, alert(kind, shopId, detail), now() }
@@ -76,6 +79,26 @@ export async function handleConnect({ req, res, url, readBody, session, shopId, 
     return true;
 
   }
+
+  // Try again after the forms or templates couldn't all be set up (e.g. once a payment method is added).
+  if (p === "/api/whatsapp/forms/retry") {
+    if (!isOwner && session.user.role !== "super_admin") {
+      refuse(403, "owners_only");
+      return true;
+    }
+    if (!ctx.retryForms || shop.status === "connecting") {
+      refuse(409, ctx.retryForms ? "in_progress" : "not_configured");
+      return true;
+    }
+    const outcome = await ctx.retryForms(shopId);
+    if (!outcome.ok) {
+      refuse(409, outcome.error);
+      return true;
+    }
+    ctx.onFormsChanged?.(shopId);
+    json(200, { ok: true, ready: outcome.ready });
+    return true;
+  }
   if (!isOwner) {
     refuse(403, "owners_only");
     return true;
@@ -86,7 +109,8 @@ export async function handleConnect({ req, res, url, readBody, session, shopId, 
       refuse(503, "not_configured");
       return true;
     }
-    if (database.activeConnection(shopId)) {
+    const current = database.activeConnection(shopId);
+    if (current && current.health !== "red") {
       refuse(409, "already_connected");
       return true;
     }
@@ -105,6 +129,8 @@ export async function handleConnect({ req, res, url, readBody, session, shopId, 
     const attemptId = crypto.randomBytes(24).toString("base64url");
     const previousStatus = shop.status === "connecting" ? database.latestAttempt(shopId)?.previous_status ?? "signed_up" : shop.status;
     database.transaction(() => {
+      // Reconnecting after Meta disconnected the number: the old connection is retired (and its token deleted).
+      if (current) database.disconnect(shopId, now());
       database.createAttempt({ idHash: hashSecret(attemptId), shopId, userId: session.user.id, previousStatus, at: now() });
       database.setShopStatus(shopId, "connecting");
       database.shopEvent(shopId, "connect_started", now());

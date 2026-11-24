@@ -19,6 +19,7 @@ import fs from "node:fs";
 import { TYPE_LABELS, describeEnquiry } from "./flows.js";
 import { formatPhone } from "./florist.js";
 import { PRODUCT, adminHeader, esc, page } from "./layout.js";
+import { quietUntil } from "./time.js";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -64,8 +65,17 @@ export function conversationList(store, { now = new Date(), floristId = "", days
     typeLabel: TYPE_LABELS[r.latest_type] ?? null,
     window: windowInfo(r.last_in, now),
     assistantPaused: Boolean(r.handover_until) && now < new Date(r.handover_until),
+    // First messaged the shop in the last 3 days (past chats imported from the WhatsApp Business app
+    // count, so a regular from before Stem Chat isn't new). Highlighted until the team replies.
+    // Customer messages nobody from the shop has seen yet (not opened in the inbox, not replied to).
+    unread: Number(r.unread ?? 0),
+    newCustomer: isNewCustomer(r.first_at, now),
+    highlight: isNewCustomer(r.first_at, now) && !r.team_replied,
   }));
 }
+
+const NEW_CUSTOMER_DAYS = 3;
+const isNewCustomer = (firstAt, now) => Boolean(firstAt) && now - new Date(firstAt) < NEW_CUSTOMER_DAYS * DAY;
 
 export function conversationDetail(store, waId, { now = new Date() } = {}) {
   const name = store.customerName(waId);
@@ -86,6 +96,7 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
       type: m.type,
       body: m.body,
       mediaId: m.media_id,
+      origin: m.origin ?? null,
     })),
     enquiry: enquiry
       ? {
@@ -102,8 +113,8 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
 }
 
 // Records a message the team sent from the WhatsApp Business app (coexistence "message echoes"),
-// so it appears in the inbox and counts as the team replying.
-export function recordAppEcho(store, echo, now = new Date()) {
+// so it appears in the inbox and counts as the team replying: the assistant goes quiet in that chat.
+export function recordAppEcho(store, echo, now = new Date(), settings = {}) {
   const waId = echo.to;
   if (!waId) return false;
   const saved = store.saveMessage({
@@ -115,10 +126,11 @@ export function recordAppEcho(store, echo, now = new Date()) {
     at: echo.timestamp ? new Date(Number(echo.timestamp) * 1000) : now,
     sender: "team",
     mediaId: echo.image?.id ?? null,
+    origin: "app",
   });
   if (saved) {
     store.markAnswered(waId, now);
-    store.setHandover(waId, "team_replied", new Date(now.getTime() + DAY));
+    store.setHandover(waId, "team_replied", quietUntil(settings, now));
   }
   return saved;
 }
@@ -139,6 +151,13 @@ const INBOX_STYLE = `
   #conversations { overflow-y:auto; flex:1; }
   .conv { display:grid; gap:2px; padding:13px 16px; border-bottom:1px solid var(--line); color:inherit; text-decoration:none; }
   .conv:hover { background:var(--bg); }
+  .conv.unread .name { font-weight:800; color:var(--ink); }
+  .conv.unread .prev { color:var(--ink); font-weight:700; }
+  .conv .when { display:flex; gap:6px; align-items:center; }
+  .conv .count { background:var(--rose); color:var(--card); border-radius:999px; min-width:20px; padding:1px 6px; font-size:12px; font-weight:800; text-align:center; }
+  .conv.new { background:var(--ok-bg); box-shadow:inset 4px 0 0 var(--stem); }
+  .conv.new .name { color:var(--stem); }
+  .pill.new { background:var(--stem); color:var(--card); }
   .conv[aria-current=true] { background:var(--petal-bg); box-shadow:inset 4px 0 0 var(--rose); }
   .conv .row1 { display:flex; justify-content:space-between; gap:8px; }
   .conv .name { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -306,7 +325,11 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
   const detail = conversationDetail(store, waId, { now });
   if (!detail) return fail(404, "not_found");
 
-  if (req.method === "GET" && !action) return json(200, detail);
+  if (req.method === "GET" && !action) {
+    // ?seen=1: the inbox has it open on screen. The super-admin looking in doesn't count as the shop reading it.
+    if (url.searchParams.get("seen") === "1" && !ctx.account?.superAdmin) store.markRead(waId, now);
+    return json(200, detail);
+  }
   if (req.method !== "POST") return fail(404, "not_found");
 
   if (Number(req.headers["content-length"] ?? 0) > MAX_REQUEST_BYTES) return fail(413, "too_large");
@@ -318,10 +341,10 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     body = {};
   }
 
-  // The team takes over: answered, and the assistant pauses for a day.
+  // The team takes over: answered, and the assistant stays quiet for the shop's quiet hours.
   const teamReplied = () => {
     store.markAnswered(waId, now);
-    store.setHandover(waId, "team_replied", new Date(now.getTime() + DAY));
+    store.setHandover(waId, "team_replied", quietUntil(ctx.getSettings(), now));
   };
 
   switch (action) {

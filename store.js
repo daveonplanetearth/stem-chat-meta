@@ -71,12 +71,19 @@ export function openDatabase(dbPath = "data/florist.db") {
       ON CONFLICT (shop_id, wa_id) DO UPDATE SET name = COALESCE(excluded.name, customers.name), last_seen = excluded.last_seen
     `),
     getCustomer: db.prepare(`SELECT wa_id, name FROM customers WHERE shop_id = ? AND wa_id = ?`),
+    ensureCustomer: db.prepare(
+      `INSERT OR IGNORE INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, NULL, ?, ?)`
+    ),
+    nameCustomer: db.prepare(`
+      INSERT INTO customers (shop_id, wa_id, name, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (shop_id, wa_id) DO UPDATE SET name = excluded.name
+    `),
     saveMessage: db.prepare(`
-      INSERT OR IGNORE INTO messages (shop_id, id, wa_id, direction, type, body, created_at, sender, media_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO messages (shop_id, id, wa_id, direction, type, body, created_at, sender, media_id, origin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     conversationMessages: db.prepare(`
-      SELECT id, direction, type, body, created_at, sender, media_id FROM messages
+      SELECT id, direction, type, body, created_at, sender, media_id, origin FROM messages
       WHERE shop_id = ? AND wa_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
     `),
     latestEnquiry: db.prepare(
@@ -95,6 +102,12 @@ export function openDatabase(dbPath = "data/florist.db") {
              FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_sender,
           (SELECT MIN(created_at) FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id AND e.status = 'open') AS waiting_since,
           (SELECT type FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_type,
+          (SELECT MIN(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id) AS first_at,
+          EXISTS (SELECT 1 FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.sender IN ('team', 'florist')) AS team_replied,
+          -- Customer messages since the shop last read the conversation or replied (imported past chats don't count).
+          (SELECT COUNT(*) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.direction = 'in' AND m.origin IS NULL
+             AND m.created_at > MAX(COALESCE(s.read_at, ''), COALESCE((SELECT MAX(created_at) FROM messages t
+               WHERE t.shop_id = c.shop_id AND t.wa_id = c.wa_id AND t.sender IN ('team', 'florist')), ''))) AS unread,
           s.handover_until, s.handover_reason
         FROM customers c LEFT JOIN conversation_state s ON s.shop_id = c.shop_id AND s.wa_id = c.wa_id
         WHERE c.shop_id = ? AND c.wa_id != ?
@@ -111,6 +124,7 @@ export function openDatabase(dbPath = "data/florist.db") {
     `),
     setAwaiting: setField("awaiting"),
     setGreeted: setField("last_greeting_at"),
+    setReadAt: setField("read_at"),
     setHandoverUntil: setField("handover_until"),
     setHandoverReason: setField("handover_reason"),
     resetConversation: db.prepare(`DELETE FROM conversation_state WHERE shop_id = ? AND wa_id = ?`),
@@ -284,6 +298,11 @@ export function openDatabase(dbPath = "data/florist.db") {
     recoverRunningSteps: db.prepare(`UPDATE setup_steps SET status = 'pending', next_run_at = ?, updated_at = ? WHERE status = 'running'`),
     connectionForWaba: db.prepare(`SELECT * FROM whatsapp_connections WHERE waba_id = ? AND status = 'active'`),
     setConnectionDeadline: db.prepare(`UPDATE whatsapp_connections SET deadline_at = ? WHERE shop_id = ? AND status = 'active'`),
+    setConnectionProblem: db.prepare(`
+      UPDATE whatsapp_connections SET health = ?, problem = ?, problem_at = ?, status_before_problem = ?
+      WHERE shop_id = ? AND status = 'active'
+    `),
+    setTemplateStatus: db.prepare(`UPDATE whatsapp_connections SET template_status = ? WHERE shop_id = ? AND status = 'active'`),
     setConnectionSetup: db.prepare(`
       UPDATE whatsapp_connections SET flow_ids = ?, template_names = ? WHERE shop_id = ? AND status = 'active'
     `),
@@ -303,7 +322,12 @@ export function openDatabase(dbPath = "data/florist.db") {
 
   function toConnection(row) {
     if (!row) return null;
-    return { ...row, flowIds: JSON.parse(row.flow_ids ?? "{}"), templateNames: JSON.parse(row.template_names ?? "{}") };
+    return {
+      ...row,
+      flowIds: JSON.parse(row.flow_ids ?? "{}"),
+      templateNames: JSON.parse(row.template_names ?? "{}"),
+      templateStatus: JSON.parse(row.template_status ?? "{}"),
+    };
   }
 
   // The store for one shop. Every function only sees and changes that shop's rows.
@@ -322,12 +346,23 @@ export function openDatabase(dbPath = "data/florist.db") {
         return statements.getCustomer.get(shopId, waId)?.name ?? null;
       },
 
+      // Makes sure the customer exists (for imported history), without changing anything about them.
+      ensureCustomer(waId, at = new Date()) {
+        statements.ensureCustomer.run(shopId, waId, at.toISOString(), at.toISOString());
+      },
+
+      // Sets a customer's name from the shop's contacts, without changing when they were last seen.
+      nameCustomer(waId, name, at = new Date()) {
+        statements.nameCustomer.run(shopId, waId, name, at.toISOString(), at.toISOString());
+      },
+
       // Returns false if this message ID was already saved (e.g. Meta resent a webhook).
       // sender: "customer", "assistant", "team", "florist" or "system". mediaId: a photo's WhatsApp media ID.
-      saveMessage({ id, waId, direction, type, body, at = new Date(), sender = null, mediaId = null }) {
+      // origin: null through Stem Chat, "app" from the WhatsApp Business app, "history" when imported.
+      saveMessage({ id, waId, direction, type, body, at = new Date(), sender = null, mediaId = null, origin = null }) {
         const who = sender ?? (direction === "in" ? "customer" : "assistant");
         const result = statements.saveMessage.run(
-          shopId, id, waId, direction, type, body ?? null, at.toISOString(), who, mediaId
+          shopId, id, waId, direction, type, body ?? null, at.toISOString(), who, mediaId, origin
         );
         return Number(result.changes) > 0;
       },
@@ -361,6 +396,11 @@ export function openDatabase(dbPath = "data/florist.db") {
       // What we're waiting for from this customer, e.g. "postcode", or null.
       setAwaiting(waId, awaiting) {
         statements.setAwaiting.run(shopId, waId, awaiting ?? null);
+      },
+
+      // Someone from the shop has the conversation open in the inbox: its messages so far are read.
+      markRead(waId, at = new Date()) {
+        statements.setReadAt.run(shopId, waId, at.toISOString());
       },
 
       markGreeted(waId, at = new Date()) {
@@ -820,6 +860,16 @@ export function openDatabase(dbPath = "data/florist.db") {
 
     setConnectionDeadline(shopId, deadlineAt) {
       statements.setConnectionDeadline.run(deadlineAt?.toISOString() ?? null, shopId);
+    },
+
+    // Meta disconnected the number (problem: its reason) or it's back (problem: null, health green).
+    setConnectionProblem(shopId, { health, problem = null, statusBefore = null, at = new Date() }) {
+      statements.setConnectionProblem.run(health, problem, problem ? at.toISOString() : null, statusBefore, shopId);
+    },
+
+    // statuses: { templateName: { status, reason, at } }.
+    setTemplateStatus(shopId, statuses) {
+      statements.setTemplateStatus.run(JSON.stringify(statuses), shopId);
     },
 
     setConnectionSetup(shopId, { flowIds = {}, templateNames = {} }) {

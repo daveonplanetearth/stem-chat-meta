@@ -7,12 +7,15 @@
 //   { kind: "list", body, button, sections, footer? }   (tappable menu, up to 10 rows)
 //   { kind: "buttons", body, buttons: [{ id, title }] } (up to 3 reply buttons)
 //   { kind: "flow", body, cta, flowId, screen, token, mode }  (opens a WhatsApp Flow form)
+// Wedding and funeral enquiries open the shop's Flow if it has one, or else are asked one question
+// at a time in the chat (questions.js).
 // Messages with `to: "florist"` go to the florist's phone instead of the customer (see florist.js).
 
 import { checkDelivery, findPostcodeInText, normalisePostcode } from "./delivery.js";
 import { enquiryAlert, forwardToFlorist } from "./florist.js";
 import { flowMessage, parseFlowCompletion } from "./flows.js";
 import { closedMessage, formatOpeningHours, isOpenNow, openMessage, replyWhen } from "./hours.js";
+import { activeQuestions, answerQuestion, currentStep, readAnswer, startQuestions } from "./questions.js";
 
 const HOUR = 60 * 60 * 1000;
 const HANDOVER_HOURS = 24;
@@ -105,6 +108,48 @@ function inboxLink(options, waId) {
   return options.publicUrl ? `${options.publicUrl.replace(/\/$/, "")}/admin/inbox/${waId}` : null;
 }
 
+// After a Flow is sent or the questions are answered.
+function thanksFor(type, greetName, when) {
+  return type === "wedding"
+    ? `Thank you, ${greetName}! We've got your details. If you have any inspiration photos, send them here. One of the team will be in touch ${when}.`
+    : `Thank you, ${greetName}. We've got everything we need for now, and one of the team will be in touch ${when}. If there's anything else, just send it here.`;
+}
+
+// A message while the customer is part-way through the wedding or funeral questions.
+function answerInChat(ctx, enquiry, { choice, text, message }) {
+  const step = currentStep(enquiry);
+  const read = step
+    ? readAnswer(enquiry.type, step, { choice, text, message, wantsPerson: detectIntent(text) === "florist" })
+    : { stop: "done" };
+  if (!read.stop) {
+    const next = answerQuestion(ctx.store, enquiry, read.key, read.answer);
+    if (next.ask) return [next.ask];
+    return finishQuestions(ctx, enquiry.id, { forward: message.type === "image" ? message : null });
+  }
+  // Off script: what they've told us so far goes to the team, with this message.
+  if (read.stop === "long") ctx.store.updateEnquiryDetails(enquiry.id, { ...enquiry.details, message: text });
+  return finishQuestions(ctx, enquiry.id, { early: true, forward: read.stop === "media" ? message : null });
+}
+
+// The questions are over: thank the customer, hand over to the team, and alert the florist.
+function finishQuestions(ctx, enquiryId, { early = false, forward: forwarded = null }) {
+  const { settings, store, from, now, options, name, greetName } = ctx;
+  const enquiry = store.getEnquiry(enquiryId);
+  const when = replyWhen(settings, now);
+  store.setAwaiting(from, null);
+  store.setHandover(from, enquiry.type, new Date(now.getTime() + HANDOVER_HOURS * HOUR));
+  const thanks = early
+    ? `Thanks, ${greetName}. I've passed this on, and one of the team will be in touch ${when}. Just send anything else here.`
+    : thanksFor(enquiry.type, greetName, when);
+  const replies = [{ kind: "text", body: thanks }];
+  if (options.floristEnabled) {
+    const note = early ? "They stopped part-way through the questions." : undefined;
+    replies.push(enquiryAlert({ enquiry, name, waId: from, note, inboxUrl: inboxLink(options, from) }));
+    if (forwarded) replies.push(forwardToFlorist({ message: forwarded, name, waId: from, enquiryId }));
+  }
+  return replies;
+}
+
 // Starts a handover to the team: records an enquiry (so the inbox shows it needs a reply)
 // and alerts the florist's phone if the relay is switched on.
 function handOver(ctx, type, note) {
@@ -142,35 +187,12 @@ async function replyToChoice(id, ctx) {
       return [menuMessage(settings, "How can we help? Choose an option below.")];
 
     case "wedding":
-      // With a Flow set up, open the form. Otherwise ask in the chat and hand over.
-      if (flows.wedding) {
-        return [flowMessage({ type: "wedding", flowId: flows.wedding, mode: flows.mode, waId: from, now })];
-      }
-      return [
-        {
-          kind: "text",
-          body:
-            "Congratulations! We'd love to help with your wedding or event flowers. Please send us:\n" +
-            "• the date\n• the venue\n• a rough budget\n• any colours or inspiration photos\n\n" +
-            `One of the team will be in touch ${when}.`,
-        },
-        ...handOver(ctx, "wedding", "They've been asked for the date, venue, budget and ideas. Their replies will follow here."),
-      ];
-
     case "funeral":
-      if (flows.funeral) {
-        return [flowMessage({ type: "funeral", flowId: flows.funeral, mode: flows.mode, waId: from, now })];
+      // With a Flow set up, open the form. Otherwise ask the questions in the chat, one at a time.
+      if (flows[id]) {
+        return [flowMessage({ type: id, flowId: flows[id], mode: flows.mode, waId: from, now })];
       }
-      return [
-        {
-          kind: "text",
-          body:
-            "We're so sorry for your loss. We'll take care of everything for you. When you're ready, please send:\n" +
-            "• the date of the funeral\n• the funeral director\n• the kind of tribute you have in mind (for example a wreath, spray or posy)\n• a rough budget\n\n" +
-            `One of the team will be in touch ${when}.`,
-        },
-        ...handOver(ctx, "funeral", "They've been asked for the funeral details. Their replies will follow here."),
-      ];
+      return startQuestions({ store, from, now, type: id, whileOpen: open });
 
     case "delivery":
       store.setAwaiting(from, "postcode");
@@ -266,16 +288,12 @@ export async function handleIncoming({
   }
 
   const state = store.getState(from);
-  const ctx = { settings, store, from, now, options, name: knownName };
+  const ctx = { settings, store, from, now, options, name: knownName, greetName };
 
   // A submitted wedding or funeral form.
   const completed = parseFlowCompletion(message);
   if (completed) {
-    const when = replyWhen(settings, now);
-    const thanks =
-      completed.type === "wedding"
-        ? `Thank you, ${greetName}! We've got your details. If you have any inspiration photos, send them here. One of the team will be in touch ${when}.`
-        : `Thank you, ${greetName}. We've got everything we need for now, and one of the team will be in touch ${when}. If there's anything else, just send it here.`;
+    const thanks = thanksFor(completed.type, greetName, replyWhen(settings, now));
 
     store.setHandover(from, completed.type, new Date(now.getTime() + HANDOVER_HOURS * HOUR));
     store.setAwaiting(from, null);
@@ -300,6 +318,14 @@ export async function handleIncoming({
   // Handed over to the team: pass messages to the florist, unless they ask for the menu.
   if (inHandover(state, now) && intent !== "menu") {
     return forward(ctx, message, text);
+  }
+
+  // Part-way through the wedding or funeral questions. "menu" or an older menu's tap ends them.
+  const questions = activeQuestions(store, state, now);
+  if (state.awaiting?.startsWith("questions:") && !questions) store.setAwaiting(from, null);
+  if (questions) {
+    if (intent === "menu" || (choice && MENU_CHOICES.includes(choice.id))) store.setAwaiting(from, null);
+    else return answerInChat(ctx, questions, { choice, text, message });
   }
 
   // A tapped menu row or button.

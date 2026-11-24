@@ -102,9 +102,14 @@
 
   function senderName(m, customerName) {
     if (m.sender === "customer") return customerName.split(" ")[0];
-    if (m.sender === "team") return "You";
+    if (m.sender === "team") return m.origin === "app" ? "You, from the WhatsApp Business app" : "You";
     if (m.sender === "florist") return "Florist";
     return "Assistant";
+  }
+
+  // Past chats imported when the shop connected are marked, so they aren't mistaken for new ones.
+  function originNote(m) {
+    return m.origin === "history" ? " · from before Stem Chat" : "";
   }
 
   // --- Sound and counts ---
@@ -173,7 +178,7 @@
         return el(
           "a",
           {
-            class: "conv",
+            class: "conv" + (c.highlight ? " new" : "") + (c.unread ? " unread" : ""),
             href: "/admin/inbox/" + c.waId,
             "aria-current": c.waId === selected ? "true" : "false",
             onclick: (e) => {
@@ -181,11 +186,22 @@
               select(c.waId);
             },
           },
-          el("span", { class: "row1" }, el("span", { class: "name" }, c.name), el("span", { class: "time" }, timeLabel(c.lastAt))),
+          el(
+            "span",
+            { class: "row1" },
+            el("span", { class: "name" }, c.name),
+            el(
+              "span",
+              { class: "when" },
+              el("span", { class: "time" }, timeLabel(c.lastAt)),
+              c.unread ? el("span", { class: "count", "aria-label": c.unread + " unread" }, String(c.unread)) : null
+            )
+          ),
           el("span", { class: "prev" }, from + c.preview),
           el(
             "span",
             { class: "tags" },
+            c.newCustomer ? el("span", { class: "pill new" }, "New customer") : null,
             c.needsReply ? el("span", { class: "pill off" }, "Waiting " + waitLabel(c.waitingMinutes)) : null,
             c.typeLabel && c.type !== "general" ? el("span", { class: "pill tag" }, c.typeLabel) : null
           )
@@ -197,6 +213,11 @@
   async function loadList() {
     const data = await api("/admin/api/conversations");
     conversations = data.conversations;
+    // The conversation open on screen is being read, whatever the list was told a moment ago.
+    if (document.visibilityState === "visible") {
+      const open = conversations.find((c) => c.waId === selected);
+      if (open) open.unread = 0;
+    }
     renderList();
     updateCounts(data.waiting);
   }
@@ -214,7 +235,14 @@
     }
     let data;
     try {
-      data = await api("/admin/api/conversations/" + selected);
+      // Only counts as read when the page is actually on screen.
+      const seen = document.visibilityState === "visible";
+      data = await api("/admin/api/conversations/" + selected + (seen ? "?seen=1" : ""));
+      const listed = seen && conversations.find((c) => c.waId === selected);
+      if (listed && listed.unread) {
+        listed.unread = 0;
+        renderList();
+      }
     } catch (err) {
       threadEl.replaceChildren(el("p", { class: "empty" }, err.message));
       return;
@@ -264,7 +292,7 @@
               })
             : null,
           text ? el("div", null, text) : null,
-          el("div", { class: "meta" }, senderName(m, d.customer.name) + " · " + clockLabel(m.at))
+          el("div", { class: "meta" }, senderName(m, d.customer.name) + " · " + clockLabel(m.at) + originNote(m))
         )
       );
     }
@@ -539,6 +567,11 @@
       /* a missed check is retried on the next one */
     }
   }
+
+  // Coming back to the tab: the open conversation is read now.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !busy) refresh(false);
+  });
 
   refresh(true);
   setInterval(() => {

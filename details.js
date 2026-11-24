@@ -172,7 +172,7 @@ function alertsSection(s) {
     <p class="muted">Not the shop's WhatsApp number. Leave empty to use only the inbox.</p>
     <label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
     <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 12)}">
-    <p class="muted">So it never talks over you. (Coming soon: for now it pauses for 24 hours after any reply from the shop, whether from the inbox, the WhatsApp Business app or a phone alert.)</p>`;
+    <p class="muted">So it never talks over you, whether you reply from the inbox, the WhatsApp Business app or a phone alert.</p>`;
 }
 
 const TITLES = {

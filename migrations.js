@@ -307,6 +307,39 @@ export const MIGRATIONS = [
       addColumns(db, "connect_attempts", { previous_status: "TEXT", code_encrypted: "TEXT", code_key_id: "TEXT" });
     },
   },
+  {
+    version: 6,
+    name: "Where messages came from",
+    // origin: empty for messages through Stem Chat, "app" for replies typed in the WhatsApp Business
+    // app (coexistence echoes), "history" for past chats imported when a shop connects.
+    up(db) {
+      addColumns(db, "messages", { origin: "TEXT" });
+    },
+  },
+  {
+    version: 7,
+    name: "Connection problems and template status",
+    // problem: why Meta disconnected the number (e.g. PRIMARY_INACTIVITY), until it reconnects.
+    // status_before_problem: the shop's stage to go back to then. template_status: each template's
+    // latest status from Meta, as JSON.
+    up(db) {
+      addColumns(db, "whatsapp_connections", { problem: "TEXT", problem_at: "TEXT", status_before_problem: "TEXT", template_status: "TEXT" });
+    },
+  },
+  {
+    version: 8,
+    name: "When each conversation was last read",
+    // read_at: when someone from the shop last had the conversation open in the inbox. Customer
+    // messages after that (and after the team's last reply) are unread.
+    // Everything before the upgrade counts as read, so the inbox doesn't light up with old messages.
+    up(db) {
+      addColumns(db, "conversation_state", { read_at: "TEXT" });
+      db.prepare(`
+        INSERT INTO conversation_state (shop_id, wa_id, read_at) SELECT shop_id, wa_id, ? FROM customers WHERE true
+        ON CONFLICT (shop_id, wa_id) DO UPDATE SET read_at = excluded.read_at
+      `).run(new Date().toISOString());
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.
