@@ -6,6 +6,7 @@
 // - Shop details, in details.js
 
 import { handleEnquiries } from "./enquiries-page.js";
+import { handlePosts } from "./posts-page.js";
 import { features } from "./features.js";
 import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseBouquetsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
 import { enquiryTypesFor } from "./enquiry-types.js";
@@ -222,6 +223,9 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
 
   // The Enquiries tab: the shop's enquiry types and their questions (enquiries-page.js).
   if (await handleEnquiries({ req, res, url, readBody, ctx, send, redirect, waiting: waitingCount(ctx.store) })) return true;
+
+  // The Posts tab: Instagram posts with comment keywords (posts-page.js).
+  if (await handlePosts({ req, res, url, readBody, ctx, send, redirect, waiting: waitingCount(ctx.store) })) return true;
 
   if (url.pathname === "/admin/toggle" && req.method === "POST") {
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));

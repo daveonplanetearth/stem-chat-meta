@@ -51,7 +51,9 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
         const targets = g.target_ids?.length ? g.target_ids.map((t) => (String(t) === String(connection.ig_user_id) ? `${t} (this account)` : t)).join(", ") : "all";
         say(`  ${g.scope}: ${targets}`);
       }
-      if (!(d.scopes ?? []).includes("instagram_manage_messages")) say("  instagram_manage_messages is MISSING: add it to the configuration, then reconnect");
+      for (const scope of ["instagram_manage_messages", "instagram_content_publish", "instagram_manage_comments"]) {
+        if (!(d.scopes ?? []).includes(scope)) say(`  ${scope} is MISSING: add it to the configuration, then reconnect`);
+      }
     }
   }
 
@@ -78,8 +80,19 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
     const list = conversations.data ?? [];
     say(list.length ? "Recent conversations Meta has for the account:" : "Meta has no conversations for the account");
     for (const c of list) {
-      const others = (c.participants?.data ?? []).filter((p) => String(p.id) !== String(connection.ig_user_id)).map((p) => `@${p.username ?? p.id}`);
+      const others = (c.participants?.data ?? []).filter((p) => String(p.id) !== String(connection.ig_user_id)).map((p) => `@${p.username ?? "?"} (ID ${p.id})`);
       say(`  ${others.join(", ") || "?"}, last message ${c.updated_time ?? "?"}`);
+    }
+    // The newest conversation's latest messages: who sent them, and whether Stem Chat has them saved.
+    if (list[0]) {
+      const latest = await get(`/${list[0].id}?fields=messages.limit(5){id,created_time,from,message}`, token);
+      const store = database.forShop(shopId);
+      if (latest.error) say(`    Its messages: couldn't ask (${problem(latest)})`);
+      for (const m of latest.messages?.data ?? []) {
+        const fromShop = String(m.from?.id) === String(connection.ig_user_id);
+        const saved = store.hasMessage(m.id) ? "saved" : "NOT saved";
+        say(`    ${m.created_time} ${fromShop ? "shop" : `@${m.from?.username ?? "?"} (ID ${m.from?.id})`}: ${String(m.message ?? "(no text)").slice(0, 50)} [${saved} in Stem Chat]`);
+      }
     }
   }
 

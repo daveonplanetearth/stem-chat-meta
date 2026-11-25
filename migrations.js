@@ -391,6 +391,72 @@ export const MIGRATIONS = [
       addColumns(db, "instagram_connections", { client_business_id: "TEXT" });
     },
   },
+  {
+    version: 12,
+    name: "Comment keywords on Instagram posts",
+    // Posts with a keyword (the Comment keywords PRD): published from Stem Chat, or published in the
+    // Instagram app and given a keyword here. keyword_matches: each comment that contained a post's
+    // keyword, with how its public reply and DM went. instagram_connections.permissions: what the
+    // token was granted, from Meta's debug_token.
+    up(db) {
+      db.exec(`
+        CREATE TABLE posts (
+          id             INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id        INTEGER NOT NULL REFERENCES shops (id),
+          source         TEXT NOT NULL DEFAULT 'stem_chat' CHECK (source IN ('stem_chat', 'instagram')),
+          state          TEXT NOT NULL CHECK (state IN ('scheduled', 'publishing', 'live', 'failed', 'cancelled', 'removed')),
+          paused         INTEGER NOT NULL DEFAULT 0,
+          ig_media_id    TEXT,
+          permalink      TEXT,
+          thumbnail_url  TEXT,
+          caption        TEXT,
+          photo_path     TEXT,
+          keyword        TEXT NOT NULL,
+          product        TEXT,
+          price          TEXT,
+          public_reply   TEXT NOT NULL,
+          dm_text        TEXT NOT NULL,
+          scheduled_at   TEXT,
+          published_at   TEXT,
+          container_id   TEXT,
+          attempts       INTEGER NOT NULL DEFAULT 0,
+          next_try_at    TEXT,
+          error          TEXT,
+          created_at     TEXT NOT NULL,
+          updated_at     TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX one_post_per_media ON posts (shop_id, ig_media_id) WHERE ig_media_id IS NOT NULL;
+        CREATE UNIQUE INDEX active_keyword ON posts (shop_id, keyword)
+          WHERE paused = 0 AND state IN ('scheduled', 'publishing', 'live');
+        CREATE INDEX posts_by_state ON posts (state, scheduled_at);
+
+        CREATE TABLE keyword_matches (
+          id              INTEGER PRIMARY KEY AUTOINCREMENT,
+          shop_id         INTEGER NOT NULL REFERENCES shops (id),
+          post_id         INTEGER NOT NULL REFERENCES posts (id),
+          comment_id      TEXT NOT NULL UNIQUE,
+          commenter_id    TEXT,
+          username        TEXT,
+          text            TEXT,
+          commented_at    TEXT,
+          matched_at      TEXT NOT NULL,
+          skipped         TEXT,
+          reply_state     TEXT NOT NULL DEFAULT 'pending' CHECK (reply_state IN ('pending', 'sent', 'failed', 'skipped')),
+          reply_id        TEXT,
+          reply_attempts  INTEGER NOT NULL DEFAULT 0,
+          reply_error     TEXT,
+          dm_state        TEXT NOT NULL DEFAULT 'pending' CHECK (dm_state IN ('pending', 'sent', 'failed', 'skipped')),
+          dm_id           TEXT,
+          dm_attempts     INTEGER NOT NULL DEFAULT 0,
+          dm_error        TEXT,
+          next_try_at     TEXT
+        );
+        CREATE INDEX matches_by_post ON keyword_matches (post_id, matched_at);
+        CREATE INDEX matches_to_retry ON keyword_matches (next_try_at) WHERE next_try_at IS NOT NULL;
+      `);
+      addColumns(db, "instagram_connections", { permissions: "TEXT" });
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

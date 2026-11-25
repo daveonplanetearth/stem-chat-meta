@@ -159,7 +159,7 @@ export function describeEnquiry(details = {}) {
     return [...answered(details), ...(details.message ? [["Their message", details.message]] : [])].map(([label, value]) => `${label}: ${value}`);
   }
   return Object.entries(details ?? {})
-    .filter(([key, value]) => value && key !== "title")
+    .filter(([key, value]) => value && key !== "title" && key !== "postId")
     .map(([key, value]) => `${FIELD_LABELS[key] ?? key}: ${value}`);
 }
 

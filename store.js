@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrate } from "./migrations.js";
+import { createPostStore } from "./posts-store.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -120,6 +121,7 @@ export function openDatabase(dbPath = "data/florist.db") {
       ORDER BY (waiting_since IS NULL), last_at DESC
       LIMIT ?
     `),
+    hasMessage: db.prepare(`SELECT 1 FROM messages WHERE shop_id = ? AND id = ?`),
     lastInboundAt: db.prepare(
       `SELECT MAX(created_at) AS at FROM messages WHERE shop_id = ? AND wa_id = ? AND direction = 'in'`
     ),
@@ -224,6 +226,7 @@ export function openDatabase(dbPath = "data/florist.db") {
     setInstagramProblem: db.prepare(`
       UPDATE instagram_connections SET health = ?, problem = ?, problem_at = ? WHERE shop_id = ? AND status = 'active'
     `),
+    setInstagramPermissions: db.prepare(`UPDATE instagram_connections SET permissions = ? WHERE shop_id = ? AND status = 'active'`),
     touchInstagramWebhook: db.prepare(`UPDATE instagram_connections SET last_webhook_at = ? WHERE ig_user_id = ? AND status = 'active'`),
     disconnectInstagram: db.prepare(`
       UPDATE instagram_connections SET status = 'disconnected', disconnected_at = ?, token_encrypted = NULL, key_id = NULL
@@ -359,16 +362,25 @@ export function openDatabase(dbPath = "data/florist.db") {
     };
   }
 
+  // Posts with comment keywords (posts-store.js).
+  const postStore = createPostStore(db);
+
   // The store for one shop. Every function only sees and changes that shop's rows.
   function forShop(shopId) {
     if (!statements.getShop.get(shopId)) throw new Error(`No shop with id ${shopId}`);
 
     return {
       shopId,
+      posts: postStore.forShop(shopId),
 
       upsertCustomer(waId, name, at = new Date()) {
         const iso = at.toISOString();
         statements.upsertCustomer.run(shopId, waId, name ?? null, iso, iso);
+      },
+
+      // Whether a message with this ID is saved (instagram-check).
+      hasMessage(id) {
+        return Boolean(statements.hasMessage.get(shopId, String(id)));
       },
 
       updateMessageBody(id, body) {
@@ -606,6 +618,7 @@ export function openDatabase(dbPath = "data/florist.db") {
 
   return {
     forShop,
+    posts: postStore,
 
     // Runs fn inside one transaction: all of its changes are kept, or none are.
     transaction(fn) {
@@ -714,6 +727,11 @@ export function openDatabase(dbPath = "data/florist.db") {
     // health "red" stops sending until the account is reconnected; problem says why.
     setInstagramProblem(shopId, { health = "red", problem = null, at = new Date() } = {}) {
       statements.setInstagramProblem.run(health, problem, problem ? at.toISOString() : null, shopId);
+    },
+
+    // What the shop's Instagram token was granted (from Meta's debug_token): a list of permission names.
+    setInstagramPermissions(shopId, permissions) {
+      statements.setInstagramPermissions.run(permissions ? permissions.join(",") : null, shopId);
     },
 
     touchInstagramWebhook(igUserId, at = new Date()) {

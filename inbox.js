@@ -125,7 +125,8 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
         }
       : null,
     needsReply,
-    window: windowFor(waId, store.lastInboundAt(waId), now),
+    // neverMessaged: an Instagram customer Stem Chat messaged first (a comment keyword's DM), who hasn't answered.
+    window: { ...windowFor(waId, store.lastInboundAt(waId), now), neverMessaged: !store.lastInboundAt(waId) },
     assistantPaused: Boolean(state.handover_until) && now < new Date(state.handover_until),
   };
 }

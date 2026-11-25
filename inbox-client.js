@@ -363,7 +363,13 @@
 
     if (!d.window.open && d.customer.channel === "instagram") {
       form.append(
-        el("p", { class: "muted small" }, "It's been more than 7 days since this customer last messaged, so Instagram doesn't allow a reply until they message again."),
+        el(
+          "p",
+          { class: "muted small" },
+          d.window.neverMessaged
+            ? "They haven't replied to your DM yet. Instagram doesn't allow another message until they do; their reply will appear here."
+            : "It's been more than 7 days since this customer last messaged, so Instagram doesn't allow a reply until they message again."
+        ),
         el("div", { class: "compose-status muted small", id: "compose-status", role: "status" })
       );
       return form;

@@ -27,6 +27,8 @@ import { isOpenNow } from "./hours.js";
 import { createInstagramClient } from "./instagram.js";
 import { checkInstagramTokens, handleInstagramConnect, resubscribeInstagram } from "./instagram-connect.js";
 import { pollInstagram } from "./instagram-poll.js";
+import { pollComments, retryMatches } from "./keywords.js";
+import { deleteOldPhotos, publishDue, servePhoto } from "./publishing.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
 import { newShopSettings } from "./shop-defaults.js";
@@ -61,6 +63,8 @@ const {
   INSTAGRAM_GRAPH_VERSION = "v27.0",
   // Until Meta's Instagram message webhooks are proven, new messages are also fetched this often (0: off).
   INSTAGRAM_POLL_SECONDS = "10",
+  // Comments on posts with a keyword are checked this often, alongside the comments webhook (0: off).
+  COMMENT_POLL_SECONDS = "30",
   // "false" hides WhatsApp in Stem Chat's pages, so it looks Instagram-only (features.js).
   FEATURE_WHATSAPP = "true",
 } = process.env;
@@ -207,6 +211,8 @@ function cleanUpOldMessages() {
   for (const { id } of database.listShops()) {
     const removed = shop(id).store.deleteMessagesOlderThan(Number(MESSAGE_RETENTION_DAYS));
     if (removed > 0) console.log(`Shop ${id}: deleted ${removed} messages older than ${MESSAGE_RETENTION_DAYS} days`);
+    const matches = shop(id).store.posts.deleteMatchesOlderThan(Number(MESSAGE_RETENTION_DAYS));
+    if (matches > 0) console.log(`Shop ${id}: deleted ${matches} matched comments older than ${MESSAGE_RETENTION_DAYS} days`);
   }
 }
 cleanUpOldMessages();
@@ -266,6 +272,43 @@ async function pollInstagramNow() {
 if (instagramClient.configured && Number(INSTAGRAM_POLL_SECONDS) > 0) {
   setInterval(pollInstagramNow, Number(INSTAGRAM_POLL_SECONDS) * 1000).unref();
 }
+// Comment keywords (keywords.js) and publishing posts (publishing.js): photos waiting to be published
+// are kept next to the database; posts due are published, failed sends tried again, and comments on
+// posts with a keyword checked, every few seconds.
+const photoDir = path.join(path.dirname(path.resolve(DB_PATH)), "post-photos");
+let postsBusy = false;
+async function runPosts({ comments = true } = {}) {
+  if (postsBusy) return;
+  postsBusy = true;
+  try {
+    await publishDue({ database, shopFor: shop, publicUrl: PUBLIC_URL || null, alert: alertDavid });
+    await retryMatches({ database, shopFor: shop });
+    if (comments) {
+      const { matched } = await pollComments({ database, shopFor: shop });
+      if (matched) console.log(`Comment keywords: answered ${matched} new comment${matched === 1 ? "" : "s"}`);
+    }
+  } catch (err) {
+    console.error("Posts check failed:", err);
+  } finally {
+    postsBusy = false;
+  }
+}
+const publishSoon = () => setTimeout(() => runPosts({ comments: false }), 100);
+if (instagramClient.configured) {
+  const every = Number(COMMENT_POLL_SECONDS) > 0 ? Number(COMMENT_POLL_SECONDS) : 30;
+  setInterval(() => runPosts({ comments: Number(COMMENT_POLL_SECONDS) > 0 }), every * 1000).unref();
+}
+function cleanUpPhotos() {
+  try {
+    const removed = deleteOldPhotos({ database, dir: photoDir });
+    if (removed) console.log(`Deleted ${removed} published post photo${removed === 1 ? "" : "s"}`);
+  } catch (err) {
+    console.error("Photo clean-up failed:", err);
+  }
+}
+cleanUpPhotos();
+setInterval(cleanUpPhotos, DAY).unref();
+
 const isInstagramPath = (p) =>
   p === "/api/instagram/connect" || p === "/api/instagram/disconnect" || p === "/connect/instagram/callback" || p.startsWith("/instagram/");
 
@@ -275,6 +318,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/") {
     return send(res, 200, FEATURE_WHATSAPP === "false" ? "Stem Chat is running." : "Florist WhatsApp demo is running. The demo shop is at /shop");
   }
+
+  // Photos for Meta to fetch when publishing a post (unguessable names, deleted after a week).
+  if (servePhoto({ req, res, url, dir: photoDir })) return;
 
   if (req.method === "GET" && url.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -385,6 +431,10 @@ function adminContextFor(id) {
     shopNumber: s.shopNumber ? `+${s.shopNumber}` : "",
     templates: Boolean(s.templateNames.floristAlert || s.templateNames.customerFollowUp),
     instagramUsername: database.activeInstagram(id)?.username ?? null,
+    // For the Posts tab (posts-page.js)
+    instagramApi: s.instagramApi,
+    photoDir,
+    publishSoon,
     getSettings: s.getSettings,
     // Saving rebuilds the shop's context (so a new florist phone is used straight away), and moves a
     // newly signed-up shop on to "details done" once the assistant can answer the basics.

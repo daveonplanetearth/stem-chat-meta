@@ -83,6 +83,11 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
     instagramConnected: Boolean(instagram && instagramToken),
     instagramProblem,
     instagramProfile: instagramSender.profile,
+    // For comment keywords and publishing (keywords.js, publishing.js): the account and its token.
+    instagramApi:
+      instagram && instagramToken && config.instagram
+        ? { client: config.instagram, igUserId: instagram.ig_user_id, username: instagram.username ?? null, token: instagramToken, permissions: instagram.permissions ? instagram.permissions.split(",") : null }
+        : null,
     phoneNumberId,
     shopNumber: connection?.display_number ?? "",
     templateNames,

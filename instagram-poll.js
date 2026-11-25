@@ -41,7 +41,8 @@ export async function pollInstagram({ database, keys, client, ctx, now = () => n
   let handled = 0;
   if (!keys || !client?.conversations) return { checked, handled };
   // Messages are handled like webhooks, but don't count as a webhook having arrived.
-  const pollCtx = { ...ctx, instagramSeen: undefined };
+  // now: the poll's clock, so a message older than the webhook's ANSWER_WITHIN is saved but not answered.
+  const pollCtx = { ...ctx, instagramSeen: undefined, now };
 
   for (const c of database.activeInstagrams()) {
     if (c.health === "red" || !c.token_encrypted) continue;

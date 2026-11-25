@@ -470,7 +470,7 @@ await test("the Instagram client builds Meta's Unified Login requests on graph.f
   await client.accounts("SUAT");
   assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/me/assigned_instagram_accounts?fields=id,username");
   await client.subscribe("17841", "SUAT");
-  assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/subscribed_apps?subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral");
+  assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/subscribed_apps?subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral,comments");
   assert.equal(requests.at(-1).init.method, "POST");
   await client.send("17841", "SUAT", { recipient: { id: "1" }, message: { text: "hi" } });
   assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/messages");
@@ -503,8 +503,8 @@ await test("npm run instagram-check says what the account and the app are subscr
   assert.match(out, /No Instagram webhooks are set up on the app/);
   assert.doesNotMatch(out, /SECRET-SUAT/);
   assert.match(out, /The token: valid, SYSTEM_USER, expires never\n  Permissions: instagram_basic\n  instagram_basic: 17841400000000001 \(this account\)\n  instagram_manage_messages is MISSING/);
-  assert.match(out, /Recent conversations Meta has for the account:\n  @stemchat\.testuser, last message 2026-11-24T17:00:00\+0000/);
-  assert.deepEqual(asked.map((a) => a[2]), ["Bearer 42|s", "Bearer SECRET-SUAT", "Bearer SECRET-SUAT", "Bearer 42|s"], "the token and the app's settings are read with the app token");
+  assert.match(out, /Recent conversations Meta has for the account:\n  @stemchat\.testuser \(ID 5\), last message 2026-11-24T17:00:00\+0000/);
+  assert.deepEqual(asked.map((a) => a[2]), ["Bearer 42|s", "Bearer SECRET-SUAT", "Bearer SECRET-SUAT", "Bearer SECRET-SUAT", "Bearer 42|s"], "the token and the app's settings are read with the app token");
 
   answers[`/${IG_ACCOUNT}/subscribed_apps`] = { data: [{ id: "42", name: "Stem Chat", subscribed_fields: ["messages", "messaging_seen"] }] };
   answers["/42/subscriptions"] = { data: [{ object: "instagram", callback_url: "https://x.ngrok/webhook", active: true, fields: [{ name: "messages" }] }] };
@@ -513,6 +513,19 @@ await test("npm run instagram-check says what the account and the app are subscr
   assert.match(again, /Stem Chat \(this app\): messages, messaging_seen/);
   assert.match(again, /Instagram: https:\/\/x\.ngrok\/webhook, active\n  Fields: messages/);
   assert.deepEqual(await checkInstagram({ database, shopId: 99, env, fetch }), ["Shop 99 has no Instagram account connected."]);
+});
+
+await test("subscribing: a token without instagram_manage_comments is still subscribed to messages", async () => {
+  const urls = [];
+  const fetch = async (url) => {
+    urls.push(url);
+    const refuse = url.includes("comments");
+    return { ok: !refuse, status: refuse ? 400 : 200, json: async () => (refuse ? { error: { message: "(#200) Requires instagram_manage_comments permission to manage the object", code: 200 } } : { success: true }) };
+  };
+  const client = createInstagramClient({ appId: "1", appSecret: "s", configId: "c", fetch });
+  const reply = await client.subscribe("17841", "t");
+  assert.deepEqual([reply.ok, reply.withoutComments], [true, true]);
+  assert.match(urls[1], /subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral$/);
 });
 
 await test("the fallback fetches new messages and handles them like webhooks: answered once, past chats left alone, our own echoes ignored", async () => {
@@ -557,6 +570,22 @@ await test("the fallback fetches new messages and handles them like webhooks: an
   await poll("2026-11-24T10:00:50Z");
   assert.ok(new Date(store.getState(CUSTOMER).handover_until) > new Date("2026-11-24T10:00:50Z"));
   assert.equal(database.activeInstagram(shopId).last_webhook_at, null, "fetching isn't counted as a webhook");
+});
+
+await test("catching up after an outage: messages older than 10 minutes are saved for the inbox but the assistant doesn't answer them", async () => {
+  const messages = [];
+  const client = fakeClient({
+    conversations: () => ok({ data: [{ id: "conv-1", updated_time: messages.at(-1)?.created_time ?? "2026-11-25T08:00:00+0000" }] }),
+    conversationMessages: () => ok({ id: "conv-1", messages: { data: [...messages].reverse() } }),
+  });
+  const { database, store, ctx } = shopWithInstagram({ client });
+  const poll = (at) => pollInstagram({ database, keys, client, ctx, now: () => new Date(at) });
+  await poll("2026-11-25T08:21:00Z");
+  messages.push({ id: "m_gap", created_time: "2026-11-25T09:30:00+0000", from: { id: IGSID, username: "stemchat.testuser" }, to: { data: [{ id: IG_ACCOUNT }] }, message: "Do you do weddings?" });
+  assert.deepEqual(await poll("2026-11-25T11:00:00Z"), { checked: 1, handled: 1 });
+  assert.equal(client.calls.filter((c) => c[0] === "send").length, 0, "not answered hours later");
+  const saved = conversationDetail(store, CUSTOMER, { now: new Date("2026-11-25T11:00:00Z") }).messages.find((m) => m.body === "Do you do weddings?");
+  assert.ok(saved, "it's in the inbox");
 });
 
 await test("on start-up, each connected account is subscribed again; a refusal is logged and David told, and red channels are skipped", async () => {

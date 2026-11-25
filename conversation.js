@@ -170,10 +170,15 @@ function handOver(ctx, type, note) {
 
 // Passes a customer's message to the team: attaches it to their open enquiry (for the inbox),
 // and forwards it to the florist's phone if the relay is switched on.
-function forward(ctx, message, text) {
+// A customer answering a comment keyword's DM (keywords.js) is handed over with reason "post:<id>":
+// their enquiry is titled after the post's keyword.
+function forward(ctx, message, text, reason = null) {
   const { store, from, now, name, options } = ctx;
-  const { enquiry } = store.getOrCreateOpenEnquiry(from, "general", now, isOpenNow(ctx.settings, now));
-  if (enquiry.type === "general" && text) {
+  const post = reason?.startsWith("post:") ? store.posts?.getPost(reason.slice(5)) : null;
+  const { enquiry, created } = store.getOrCreateOpenEnquiry(from, post ? "post" : "general", now, isOpenNow(ctx.settings, now));
+  if (post && created) {
+    store.updateEnquiryDetails(enquiry.id, { title: `Comment ${post.keyword}`, postId: post.id, lastMessage: text ?? null });
+  } else if ((enquiry.type === "general" || enquiry.type === "post") && text) {
     store.updateEnquiryDetails(enquiry.id, { ...enquiry.details, lastMessage: text });
   }
   if (!options.floristEnabled) return [];
@@ -319,7 +324,7 @@ export async function handleIncoming({
 
   // Handed over to the team: pass messages to the florist, unless they ask for the menu.
   if (inHandover(state, now) && intent !== "menu") {
-    return forward(ctx, message, text);
+    return forward(ctx, message, text, state.handover_reason);
   }
 
   // Part-way through the wedding or funeral questions. "menu" or an older menu's tap ends them.

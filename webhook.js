@@ -9,6 +9,7 @@ import { handleFloristMessage } from "./florist.js";
 import { accountUpdateWaba, applyContactSync, importHistory } from "./coexistence.js";
 import { recordAppEcho } from "./inbox.js";
 import { MESSAGING_FIELDS, claimEcho, igsidOf, instagramEvents, readInstagramEvent } from "./instagram.js";
+import { handleCommentWebhook } from "./keywords.js";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "text/plain" });
@@ -145,11 +146,19 @@ async function handleInstagram(body, ctx) {
       continue;
     }
     ctx.instagramSeen?.(String(entry.id));
-    const others = (entry.changes ?? []).map((c) => c.field).filter((f) => !MESSAGING_FIELDS.has(f));
+    const others = (entry.changes ?? []).map((c) => c.field).filter((f) => !MESSAGING_FIELDS.has(f) && f !== "comments");
     if (others.length) console.log(`Ignored Instagram ${others.join(", ")} for shop ${shop.shopId}`);
+    // Comments on the shop's posts: answered if they contain a post's keyword (keywords.js).
+    for (const change of (entry.changes ?? []).filter((c) => c.field === "comments" && c.value)) {
+      try {
+        await handleCommentWebhook({ shop, value: change.value, time: entry.time });
+      } catch (err) {
+        console.error(`Error handling an Instagram comment for shop ${shop.shopId}:`, err);
+      }
+    }
     for (const event of instagramEvents(entry)) {
       try {
-        await handleInstagramEvent(event, shop);
+        await handleInstagramEvent(event, shop, ctx.now?.() ?? new Date());
       } catch (err) {
         console.error(`Error handling an Instagram event for shop ${shop.shopId}:`, err);
       }
@@ -157,9 +166,14 @@ async function handleInstagram(body, ctx) {
   }
 }
 
-async function handleInstagramEvent(event, shop) {
+// Messages older than this when they reach Stem Chat (caught up by instagram-poll.js after an outage,
+// or a webhook Meta delivers late) are saved for the inbox but never answered by the assistant.
+export const ANSWER_WITHIN = 10 * 60 * 1000;
+
+async function handleInstagramEvent(event, shop, now = new Date()) {
   const { store } = shop;
   const read = readInstagramEvent(event);
+  const stale = read.kind === "message" && now - read.at > ANSWER_WITHIN;
 
   // A message the shop's account sent. Stem Chat's own are expected (or already saved); anything
   // else was typed in the Instagram app, so it counts as the team replying.
@@ -183,10 +197,11 @@ async function handleInstagramEvent(event, shop) {
     const who = profile?.username ? `@${profile.username}` : igsidOf(read.from);
     console.log(`Instagram message from ${who}, type ${read.message.type}`);
 
-    if (!read.answer) {
-      // Emoji, story mentions and shared posts: kept for the inbox, but the assistant doesn't reply.
-      store.saveMessage({ id: read.message.id, waId: read.from, direction: "in", type: read.message.type, body: read.body, sender: "customer" });
-      store.upsertCustomer(read.from, null);
+    if (!read.answer || stale) {
+      // Emoji, story mentions and shared posts, and anything old: kept for the inbox, but the assistant doesn't reply.
+      const saved = store.saveMessage({ id: read.message.id, waId: read.from, direction: "in", type: read.message.type, body: read.body, at: read.at, sender: "customer" });
+      store.upsertCustomer(read.from, null, read.at);
+      if (stale && saved) console.log(`Not answering an Instagram message from ${who}: sent ${Math.round((now - read.at) / 60000)} minutes ago`);
       return;
     }
 

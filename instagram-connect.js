@@ -12,6 +12,7 @@
 //   GET  /instagram/deletion?code=...    the status page Meta links people to after a deletion request
 
 import crypto from "node:crypto";
+import { POST_PERMISSIONS } from "./instagram.js";
 import { encryptToken, decryptToken } from "./tokens.js";
 
 const STATE_MINUTES = 15;
@@ -203,6 +204,7 @@ export async function handleInstagramConnect({ req, res, url, readBody, signedIn
       database.audit({ shopId, action: "instagram_connected", detail: `@${info.username ?? igUserId}${clientBusinessId ? ` (business ${clientBusinessId})` : ""}`, at: now() });
       database.shopEvent(shopId, "instagram_connect_finished", now());
     });
+    await savePermissions(database, client, shopId, token);
     ctx.onChanged?.(shopId);
     ctx.alert?.("instagram_connected", shopId, `@${info.username ?? igUserId} connected`);
     return back("connected");
@@ -258,7 +260,7 @@ export function checkInstagramTokens({ database, alert = () => {}, onChanged = (
 // On start-up: subscribe every connected Instagram account to Stem Chat's message webhooks again, on the
 // current API version. It's harmless to repeat, and puts right a subscription made on an older version
 // or lost on Meta's side. A refusal is logged and David is told; the connection is left as it is.
-export async function resubscribeInstagram({ database, keys, client, alert = () => {} }) {
+export async function resubscribeInstagram({ database, keys, client, alert = () => {}, onChanged = () => {} }) {
   let subscribed = 0;
   let failed = 0;
   if (!keys || !client?.configured) return { subscribed, failed };
@@ -273,7 +275,16 @@ export async function resubscribeInstagram({ database, keys, client, alert = () 
     }
     if (reply.ok) {
       subscribed++;
-      console.log(`Instagram: subscribed @${c.username ?? c.ig_user_id} (shop ${c.shop_id}) to message webhooks`);
+      try {
+        const token = decryptToken({ tokenEncrypted: c.token_encrypted, keyId: c.key_id }, keys, tokenContext(c.shop_id));
+        const granted = await savePermissions(database, client, c.shop_id, token);
+        const missing = granted ? POST_PERMISSIONS.filter((p) => !granted.includes(p)) : [];
+        if (missing.length) console.warn(`Instagram: @${c.username ?? c.ig_user_id} (shop ${c.shop_id}) hasn't granted ${missing.join(", ")}: reconnect for comment keywords`);
+        onChanged(c.shop_id);
+      } catch (err) {
+        console.warn(`Instagram: couldn't check @${c.username ?? c.ig_user_id}'s permissions: ${err.message}`);
+      }
+      console.log(`Instagram: subscribed @${c.username ?? c.ig_user_id} (shop ${c.shop_id}) to message webhooks${reply.withoutComments ? " (not comments: reconnect to allow comment keywords)" : ""}`);
     } else {
       failed++;
       console.warn(`Instagram: couldn't subscribe @${c.username ?? c.ig_user_id} (shop ${c.shop_id}): ${reply.error}`);
@@ -281,4 +292,15 @@ export async function resubscribeInstagram({ database, keys, client, alert = () 
     }
   }
   return { subscribed, failed };
+}
+
+// Asks Meta what the token was granted and keeps it on the connection, so the Posts tab knows whether
+// comment keywords can work. Returns the list, or null if Meta wouldn't say (the old value is kept).
+async function savePermissions(database, client, shopId, token) {
+  if (!client.permissions) return null;
+  const reply = await client.permissions(token).catch(() => ({ ok: false }));
+  const scopes = reply.ok ? reply.data?.data?.scopes : null;
+  if (!Array.isArray(scopes)) return null;
+  database.setInstagramPermissions(shopId, scopes);
+  return scopes;
 }
