@@ -5,15 +5,23 @@
 // - See recent enquiries
 // - Shop details, in details.js
 
+import { handleEnquiries } from "./enquiries-page.js";
 import { features } from "./features.js";
 import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseBouquetsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
-import { TYPE_LABELS, shortSummary } from "./flows.js";
+import { enquiryTypesFor } from "./enquiry-types.js";
+import { enquiryLabel, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
 import { handleInbox, waitingCount } from "./inbox.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
 
-const SHORT_TYPES = { wedding: "Wedding", funeral: "Funeral", florist: "Talk to florist", general: "Message" };
+// The dashboard's bars: the shop's enquiry types, then talking to the florist and other messages.
+function typeBars(settings, byType) {
+  const types = enquiryTypesFor(settings).map((t) => [t.id, t.menuTitle]);
+  const known = new Set(types.map(([id]) => id));
+  const others = Object.keys(byType).filter((id) => !known.has(id) && id !== "florist" && id !== "general" && byType[id] > 0);
+  return [...types, ...others.map((id) => [id, enquiryLabel(id)]), ["florist", "Talk to florist"], ["general", "Message"]];
+}
 
 // --- Settings form ---
 
@@ -86,10 +94,10 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
   const shopNow = status.shopOpen ? "Open now" : `Closed${next ? `, opens ${next.when} at ${next.time}` : ""}`;
   const maxType = Math.max(1, ...Object.values(summary.byType));
 
-  const bars = Object.entries(SHORT_TYPES)
+  const bars = typeBars(settings, summary.byType)
     .map(([type, label]) => {
       const count = summary.byType[type] ?? 0;
-      return `<div class="bar"><span>${label}</span><span class="track"><span class="fill" style="width:${Math.round((count / maxType) * 100)}%"></span></span><strong>${count}</strong></div>`;
+      return `<div class="bar"><span>${esc(label)}</span><span class="track"><span class="fill" style="width:${Math.round((count / maxType) * 100)}%"></span></span><strong>${count}</strong></div>`;
     })
     .join("");
 
@@ -101,7 +109,7 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
               ? `<span class="pill off">Open</span>`
               : `<span class="pill on">Answered in ${formatMinutes(Math.round((new Date(e.answered_at) - new Date(e.created_at)) / 60000))}</span>`;
           const details = e.type === "florist" && !Object.keys(e.details ?? {}).length ? "–" : shortSummary(e.type, e.details);
-          return `<tr><td>${esc(formatWhen(e.created_at))}</td><td>${esc(e.name ?? e.wa_id)}<small>${esc(TYPE_LABELS[e.type] ?? e.type)}</small></td><td>${esc(details)}</td><td>${state}</td></tr>`;
+          return `<tr><td>${esc(formatWhen(e.created_at))}</td><td>${esc(e.name ?? e.wa_id)}<small>${esc(enquiryLabel(e.type, e.details))}</small></td><td>${esc(details)}</td><td>${state}</td></tr>`;
         })
         .join("")
     : `<tr><td colspan="4" class="muted">No enquiries yet.</td></tr>`;
@@ -140,7 +148,6 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
             ${
               features.whatsapp
                 ? `<dt>WhatsApp number</dt><dd>${esc(status.number || "Not set")}</dd>
-            <dt>Enquiry forms</dt><dd>${esc(status.forms)}</dd>
             <dt>Templates</dt><dd>${status.templates ? "Set up" : "Not set up"}</dd>`
                 : ""
             }
@@ -213,6 +220,9 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
   // The inbox, its data and photos.
   if (await handleInbox({ req, res, url, readBody, ctx })) return true;
 
+  // The Enquiries tab: the shop's enquiry types and their questions (enquiries-page.js).
+  if (await handleEnquiries({ req, res, url, readBody, ctx, send, redirect, waiting: waitingCount(ctx.store) })) return true;
+
   if (url.pathname === "/admin/toggle" && req.method === "POST") {
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));
     const enabled = form.get("enabled") === "true";
@@ -234,7 +244,6 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
           shopOpen: isOpenNow(settings),
           number: ctx.shopNumber,
           relay: Boolean(ctx.floristId),
-          forms: ctx.forms,
           templates: ctx.templates,
           instagram: ctx.instagramUsername ?? null,
           waiting: waitingCount(ctx.store),

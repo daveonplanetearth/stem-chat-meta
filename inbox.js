@@ -16,7 +16,7 @@
 //   GET  /admin/media/<media id>                         shows a WhatsApp photo
 
 import fs from "node:fs";
-import { TYPE_LABELS, describeEnquiry } from "./flows.js";
+import { TYPE_LABELS, describeEnquiry, enquiryLabel } from "./flows.js";
 import { formatPhone } from "./florist.js";
 import { features } from "./features.js";
 import { instagramWindow, isInstagramKey } from "./instagram.js";
@@ -80,7 +80,7 @@ export function conversationList(store, { now = new Date(), floristId = "", days
     needsReply: Boolean(r.waiting_since),
     waitingMinutes: r.waiting_since ? Math.max(0, Math.round((now - new Date(r.waiting_since)) / MINUTE)) : null,
     type: r.latest_type ?? null,
-    typeLabel: TYPE_LABELS[r.latest_type] ?? null,
+    typeLabel: r.latest_title ?? TYPE_LABELS[r.latest_type] ?? (r.latest_type ? enquiryLabel(r.latest_type) : null),
     window: windowFor(r.wa_id, r.last_in, now),
     assistantPaused: Boolean(r.handover_until) && now < new Date(r.handover_until),
     // First messaged the shop in the last 3 days (past chats imported from the WhatsApp Business app
@@ -119,7 +119,7 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
     enquiry: enquiry
       ? {
           type: enquiry.type,
-          label: TYPE_LABELS[enquiry.type] ?? enquiry.type,
+          label: enquiryLabel(enquiry.type, enquiry.details),
           lines: describeEnquiry(enquiry.details).filter((l) => !l.startsWith("lastMessage")),
           status: enquiry.status,
         }

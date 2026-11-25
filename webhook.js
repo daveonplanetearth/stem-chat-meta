@@ -191,8 +191,7 @@ async function handleInstagramEvent(event, shop) {
     }
 
     const contact = { profile: { name: profile?.name ?? null } };
-    // Instagram has no Flows: wedding and funeral enquiries are always asked in the chat.
-    const options = { ...shop.options, flows: {}, enabled: shop.isEnabled() };
+    const options = { ...shop.options, enabled: shop.isEnabled() };
     const outgoing = await handleIncoming({ message: read.message, contact, settings: shop.getSettings(), store, deliveryLookups: shop.deliveryLookups, options });
     // A story reply is saved as the conversation read it; the inbox shows it as a story reply.
     if (read.message.type === "text" && read.body !== read.message.text.body) store.updateMessageBody(read.message.id, read.body);

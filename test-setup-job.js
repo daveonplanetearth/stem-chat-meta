@@ -35,7 +35,7 @@ function fakeMeta(overrides = {}) {
 }
 
 // A shop whose owner has just finished Meta's pop-up: the attempt is running and its steps queued.
-function setup({ meta = fakeMeta(), setUpFlowsAndTemplates = null } = {}) {
+function setup({ meta = fakeMeta(), setUpTemplates = null } = {}) {
   const database = openDatabase(":memory:");
   const shopId = database.createShop({ name: "Boulevard Florists", status: "details_done" });
   const clock = { now: new Date("2026-11-20T10:00:00Z"), advance(s) { this.now = new Date(this.now.getTime() + s * 1000); } };
@@ -50,7 +50,7 @@ function setup({ meta = fakeMeta(), setUpFlowsAndTemplates = null } = {}) {
   const alerts = [];
   const rebuilt = [];
   const job = createSetupJob({
-    database, keys, meta: meta.client, setUpFlowsAndTemplates, now: () => clock.now,
+    database, keys, meta: meta.client, setUpTemplates, now: () => clock.now,
     alert: (kind, id, detail) => alerts.push({ kind, id, detail }),
     onConnected: (id) => rebuilt.push(id),
   });
@@ -200,49 +200,35 @@ await test("after a restart mid-step the step runs again, and finished work isn'
   assert.equal(fresh.database.getShop(fresh.shopId).status, "connected");
 });
 
-await test("the shop's Flows and templates are created and saved on its connection", async () => {
+await test("the shop's templates are submitted and saved on its connection (no Flows)", async () => {
   const made = [];
   const s = setup({
-    setUpFlowsAndTemplates: async ({ shopName, wabaId, token }) => {
+    setUpTemplates: async ({ shopName, wabaId, token }) => {
       made.push([shopName, wabaId, token]);
-      return { flowIds: { wedding: "flow-w", funeral: "flow-f" }, templateNames: { customerFollowUp: "customer_follow_up" } };
+      return { templateNames: { customerFollowUp: "customer_follow_up" } };
     },
   });
   await s.job.runDue();
   assert.deepEqual(made, [["Boulevard Florists", WABA, "EAAB-shop-token"]]);
   const connection = s.database.activeConnection(s.shopId);
-  assert.deepEqual(connection.flowIds, { wedding: "flow-w", funeral: "flow-f" });
+  assert.deepEqual(connection.flowIds, {});
   assert.deepEqual(connection.templateNames, { customerFollowUp: "customer_follow_up" });
   assert.equal(formsProblem(s.database, s.shopId), null, "nothing to flag");
+  assert.equal(stepLabel({ step: "flows_templates" }), "Setting up message templates");
 });
 
-await test("if the Flows or templates can't all be made, what was made is kept and the shop still connects", async () => {
+await test("if the templates can't all be submitted, what was done is kept, the shop still connects, and David is told", async () => {
   const s = setup({
-    setUpFlowsAndTemplates: async () => ({ flowIds: { wedding: "flow-w" }, templateNames: {}, error: "Couldn't submit templates: order_ready: Invalid parameter", retryable: false }),
+    setUpTemplates: async () => ({ templateNames: { customerFollowUp: "customer_follow_up" }, error: "Couldn't submit templates: florist_enquiry_alert: Invalid parameter", retryable: false, requestId: "trace-t" }),
   });
   await s.job.runDue();
   assert.deepEqual(s.steps().slice(5), [["flows_templates", "failed"], ["finish", "done"]]);
-  assert.deepEqual(s.database.activeConnection(s.shopId).flowIds, { wedding: "flow-w" });
+  assert.deepEqual(s.database.activeConnection(s.shopId).templateNames, { customerFollowUp: "customer_follow_up" });
   assert.equal(s.database.getShop(s.shopId).status, "connected");
   assert.ok(s.alerts.some((a) => a.kind === "step_failed" && /flows_templates/.test(a.detail)));
-  assert.deepEqual(formsProblem(s.database, s.shopId).templates, ["Couldn't submit templates: order_ready: Invalid parameter"], "saved for the WhatsApp tab's notice");
-});
-
-await test("a Flow Meta won't publish (139000) doesn't fail the step, as Flows are optional; David is told, with Meta's trace ID on the step", async () => {
-  const s = setup({
-    setUpFlowsAndTemplates: async () => ({
-      flowIds: { funeral: "flow-f" }, templateNames: { customerFollowUp: "customer_follow_up" },
-      flowProblems: [{ error: "Couldn't publish the wedding Flow: Integrity requirements not met. (code 139000, subcode 4233020)", code: 139000, subcode: 4233020, requestId: "trace-139" }],
-      health: [],
-    }),
-  });
-  await s.job.runDue();
-  assert.deepEqual(s.steps().slice(5), [["flows_templates", "done"], ["finish", "done"]]);
-  assert.equal(formsProblem(s.database, s.shopId).kind, "blocked");
-  assert.ok(s.alerts.some((a) => a.kind === "flows_unpublished" && /139000/.test(a.detail)));
-  assert.ok(!s.alerts.some((a) => a.kind === "step_failed"));
+  assert.deepEqual(formsProblem(s.database, s.shopId).templates, ["Couldn't submit templates: florist_enquiry_alert: Invalid parameter"], "saved for the WhatsApp tab's notice");
   const step = s.database.stepsForAttempt(hashSecret("attempt-1")).find((st) => st.step === "flows_templates");
-  assert.equal(step.meta_request_id, "trace-139");
+  assert.equal(step.meta_request_id, "trace-t");
 });
 
 console.log(`\n${passed} tests passed`);

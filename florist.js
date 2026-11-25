@@ -5,7 +5,7 @@
 // The florist answers a customer by replying to (quoting) any alert or forwarded message
 // about them: swipe right on the message in WhatsApp, or long-press and tap Reply.
 
-import { TYPE_LABELS, describeEnquiry, shortSummary } from "./flows.js";
+import { describeEnquiry, enquiryLabel, shortSummary } from "./flows.js";
 import { quietUntil } from "./time.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -27,7 +27,7 @@ function firstName(name) {
 // An alert about a new enquiry. If the florist's 24-hour window has closed,
 // the server sends the approved alert template instead, using templateFallback.
 export function enquiryAlert({ enquiry, name, waId, note, inboxUrl }) {
-  const label = TYPE_LABELS[enquiry.type] ?? "New enquiry";
+  const label = enquiryLabel(enquiry.type, enquiry.details);
   const details = describeEnquiry(enquiry.details);
   const lines = [`🔔 ${label}`, `From: ${name ?? "Customer"} (${formatPhone(waId)})`, ...details];
   if (note) lines.push("", note);
@@ -182,7 +182,7 @@ export function handleFloristMessage({ message, store, settings, now = new Date(
     const lines = open.map((e, i) => {
       const waitingHours = Math.floor((now - new Date(e.created_at)) / HOUR);
       const waiting = waitingHours < 1 ? "just now" : `${waitingHours}h ago`;
-      return `${i + 1}. ${TYPE_LABELS[e.type] ?? e.type}: ${e.name ?? formatPhone(e.wa_id)} (${waiting}) – ${shortSummary(e.type, e.details)}`;
+      return `${i + 1}. ${enquiryLabel(e.type, e.details)}: ${e.name ?? formatPhone(e.wa_id)} (${waiting}) – ${shortSummary(e.type, e.details)}`;
     });
     return [
       {

@@ -1,16 +1,16 @@
-// Wedding and funeral enquiries asked in the chat, one question at a time, for shops without
-// WhatsApp Flows (Meta only publishes Flows for verified businesses). The answers fill the same
-// enquiry details a Flow would, so the inbox and the florist's alerts look the same either way.
+// An enquiry type's questions asked in the chat, one at a time (the Enquiry questions PRD). The types and
+// their questions are the shop's own (enquiry-types.js). When the questions start, the enquiry keeps its
+// own copy of them, so a florist editing the type mid-chat changes nothing for that customer, and the
+// answers are kept against them, so the inbox and alerts can show each under the florist's label:
+//   enquiry.details = { title, thanks, questions: [..], answers: { <question id>: answer or null } }
 //
-// Multiple-choice questions are tappable (reply buttons or a list); the others take a typed answer,
-// with a button to skip. A typed answer to a multiple-choice question is kept as typed. Nothing here
-// needs business verification. Off script, the questions stop and the team takes over:
-// - "menu", or a tap on an older menu: the questions stop, the menu takes over
+// Tap-to-choose questions are reply buttons or a list; typed questions have a skip button unless the
+// florist marked them "must answer". A typed answer to a tap-to-choose question is kept as typed.
+// Off script, the questions stop and the team takes over:
+// - "menu", or a tap on an older menu: the questions stop, the menu takes over (conversation.js)
 // - asking for a person, a photo or other media, or a long message: handed to the team as it is
-//   (a photo at the "ideas" question counts as the answer)
+//   (a photo at a question that asks for photos or ideas counts as the answer)
 // Partial answers are kept on the enquiry, which the inbox shows and the scheduler nudges about.
-
-import { OPTIONS } from "./flows.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const AWAITING = "questions:";
@@ -18,53 +18,45 @@ const AWAITING = "questions:";
 const LONG_MESSAGE = 160;
 const MAX_ANSWER = 300;
 
-// WhatsApp limits: list row titles 24 characters, button titles 20.
-const SHORT_TITLES = { "Sympathy flowers for home": "Flowers for the home" };
-
-// free: an answer may naturally say "someone" or "call", so they don't count as asking for a person.
-export const QUESTIONS = {
-  wedding: {
-    intro: "Congratulations! We'd love to help with your flowers. A few quick questions, so the team has what they need.",
-    steps: [
-      { key: "eventType", ask: "What's the occasion?", options: OPTIONS.event_type },
-      { key: "date", ask: "What's the date? For example: Saturday 14 June 2027", skip: "Not sure yet" },
-      { key: "venue", ask: "Where's the venue?", skip: "Not decided yet" },
-      { key: "budget", ask: "Roughly what's your budget for flowers?", options: OPTIONS.wedding_budget },
-      { key: "ideas", ask: "Any colours, flowers or ideas you love? You can send inspiration photos too.", skip: "Nothing yet", free: true },
-    ],
-  },
-  funeral: {
-    intro: "We're so sorry for your loss. We'll take care of everything for you. A few quick questions, so the team has what they need. Skip any you're not sure of.",
-    steps: [
-      { key: "date", ask: "When is the funeral?", skip: "Not sure yet" },
-      { key: "funeralDirector", ask: "Which funeral director is looking after things?", skip: "Not sure yet" },
-      { key: "tribute", ask: "What kind of tribute did you have in mind?", options: OPTIONS.tribute },
-      { key: "budget", ask: "Roughly what's your budget?", options: OPTIONS.funeral_budget },
-      { key: "cardMessage", ask: "Would you like a message on the card? Type it here, or tap Later and the team will ask.", skip: "Later", free: true },
-    ],
-  },
-};
-
 const SKIP_ID = "q:skip";
-const optionId = (key, id) => `q:${key}:${id}`;
+const optionId = (questionId, index) => `q:${questionId}:${index}`;
+const SKIP_WORDS = /^(skip|pass|next|not sure|dont know|don't know|no idea|n\/a|na)$/i;
+// Asking for a person in so many words; "something for someone special" doesn't count.
+const WANTS_PERSON = /\b(speak|talk|chat) to (someone|somebody|a person|a human|the florist|you|a real person)\b|\breal person\b|\bhuman\b|\b(call|ring) me\b/i;
+const ASKS_FOR_PHOTOS = /photo|picture|inspiration|idea|pinterest/i;
 
-// The message asking one question (with the intro before the first).
-export function questionMessage(type, step, first = false) {
-  const body = first ? `${QUESTIONS[type].intro}\n\n${step.ask}` : step.ask;
-  if (!step.options) return { kind: "buttons", body, buttons: [{ id: SKIP_ID, title: step.skip }] };
-  const choices = step.options.map((o) => ({ id: optionId(step.key, o.id), title: SHORT_TITLES[o.title] ?? o.title }));
-  if (choices.length <= 3) return { kind: "buttons", body, buttons: choices };
-  return { kind: "list", body, button: "Choose", sections: [{ title: "Choose one", rows: choices }] };
+// The message asking one question (with the type's opening message before the first).
+export function questionMessage(question, { intro = null } = {}) {
+  const body = intro ? `${intro}\n\n${question.ask}` : question.ask;
+  if (question.kind === "choice") {
+    const choices = (question.options ?? []).map((title, i) => ({ id: optionId(question.id, i), title }));
+    if (choices.length <= 3) return { kind: "buttons", body, buttons: choices };
+    return { kind: "list", body, button: "Choose", sections: [{ title: "Choose one", rows: choices }] };
+  }
+  if (question.required) return { kind: "text", body };
+  return { kind: "buttons", body, buttons: [{ id: SKIP_ID, title: question.skipLabel || "Skip" }] };
 }
 
-const nextStep = (type, details) => QUESTIONS[type].steps.find((s) => !(s.key in details)) ?? null;
+const answersOf = (enquiry) => enquiry.details?.answers ?? {};
 
-// Asks the first question. Records the enquiry now, so the inbox shows it even if they stop
-// halfway; the florist's alert waits until the answers are in.
+export function currentStep(enquiry) {
+  const answers = answersOf(enquiry);
+  return (enquiry.details?.questions ?? []).find((q) => !(q.id in answers)) ?? null;
+}
+
+// Asks the type's first question. Records the enquiry now, with its own copy of the questions, so the
+// inbox shows it even if they stop halfway; the florist's alert waits until the answers are in.
 export function startQuestions({ store, from, now, type, whileOpen }) {
-  const id = store.createEnquiry({ waId: from, type, at: now, whileOpen });
+  const questions = structuredClone(type.questions ?? []);
+  const id = store.createEnquiry({
+    waId: from,
+    type: type.id,
+    details: { title: type.menuTitle, thanks: type.thanks ?? null, questions, answers: {} },
+    at: now,
+    whileOpen,
+  });
   store.setAwaiting(from, `${AWAITING}${id}`);
-  return [questionMessage(type, QUESTIONS[type].steps[0], true)];
+  return [questionMessage(questions[0], { intro: type.intro || null })];
 }
 
 // The enquiry whose questions this customer is part-way through, or null. Questions left for a
@@ -72,47 +64,64 @@ export function startQuestions({ store, from, now, type, whileOpen }) {
 export function activeQuestions(store, state, now) {
   if (!state.awaiting?.startsWith(AWAITING)) return null;
   const enquiry = store.getEnquiry(Number(state.awaiting.slice(AWAITING.length)));
-  const live = enquiry && enquiry.status === "open" && QUESTIONS[enquiry.type] && now - new Date(enquiry.created_at) < DAY;
+  const live =
+    enquiry && enquiry.status === "open" && Array.isArray(enquiry.details?.questions) && now - new Date(enquiry.created_at) < DAY;
   return live ? enquiry : null;
 }
 
 const normalise = (text) => String(text).toLowerCase().replace(/[^a-z0-9£]+/g, " ").trim();
 
-// A typed answer to a multiple-choice question: the matching option's title, or what they typed.
-function matchOption(step, text) {
+// A typed answer to a tap-to-choose question: the matching option, or what they typed.
+function matchOption(question, text) {
   const typed = normalise(text);
-  return step.options.find((o) => normalise(o.title) === typed || normalise(o.id) === typed)?.title ?? text;
+  return (question.options ?? []).find((o) => normalise(o) === typed) ?? text;
 }
 
-// Reads one message as an answer. Returns { key, answer } (answer null if skipped), or { stop: reason }
-// when the customer has gone off script. (Menu taps are handled by the caller.) A tap on an earlier
-// question's options changes that answer.
-export function readAnswer(type, step, { choice, text, message, wantsPerson }) {
-  if (choice?.id === SKIP_ID) return { key: step.key, answer: null };
+// Reads one message as an answer. Returns { questionId, answer } (answer null if skipped), { reask }
+// when a must-answer question was skipped, or { stop: reason } when the customer has gone off script.
+// (Menu taps are handled by the caller.) A tap on an earlier question's option changes that answer.
+export function readAnswer(enquiry, step, { choice, text, message }) {
+  const questions = enquiry.details.questions;
+  const reasked = enquiry.details.reasked ?? {};
+  const skipped = () => (step.required && !reasked[step.id] ? { reask: true } : { questionId: step.id, answer: null });
+
+  if (choice?.id === SKIP_ID) return skipped();
   if (choice?.id?.startsWith("q:")) {
-    const [, key, id] = choice.id.split(":");
-    const tapped = QUESTIONS[type].steps.find((s) => s.key === key && s.options);
-    return { key: tapped ? key : step.key, answer: tapped?.options.find((o) => o.id === id)?.title ?? choice.title };
+    const [, questionId, index] = choice.id.split(":");
+    const tapped = questions.find((q) => q.id === questionId && q.kind === "choice");
+    return { questionId: tapped ? questionId : step.id, answer: tapped?.options?.[Number(index)] ?? choice.title };
   }
   if (text !== null && text !== undefined) {
-    if (!step.free && wantsPerson) return { stop: "person" };
+    if (WANTS_PERSON.test(text)) return { stop: "person" };
     if (text.length > LONG_MESSAGE) return { stop: "long" };
-    return { key: step.key, answer: step.options ? matchOption(step, text) : text.slice(0, MAX_ANSWER) };
+    if (SKIP_WORDS.test(text.trim())) {
+      if (step.required) return skipped().reask ? { reask: true } : { questionId: step.id, answer: text.trim() };
+      if (step.kind !== "choice") return { questionId: step.id, answer: null };
+    }
+    return { questionId: step.id, answer: step.kind === "choice" ? matchOption(step, text) : text.slice(0, MAX_ANSWER) };
   }
-  if (step.key === "ideas" && message.type === "image") {
-    return { key: step.key, answer: message.image?.caption?.trim() || "Inspiration photos (see the chat)" };
+  if (message.type === "image" && step.kind === "text" && ASKS_FOR_PHOTOS.test(`${step.ask} ${step.label}`)) {
+    return { questionId: step.id, answer: message.image?.caption?.trim() || "Photos (see the chat)" };
   }
   return { stop: "media" };
 }
 
 // Records an answer and asks the next question, or returns { done: true } when there are no more.
-export function answerQuestion(store, enquiry, key, answer) {
-  const details = { ...enquiry.details, [key]: answer };
+export function answerQuestion(store, enquiry, questionId, answer) {
+  const details = { ...enquiry.details, answers: { ...answersOf(enquiry), [questionId]: answer } };
   store.updateEnquiryDetails(enquiry.id, details);
-  const step = nextStep(enquiry.type, details);
-  return step ? { ask: questionMessage(enquiry.type, step) } : { done: true };
+  const step = currentStep({ ...enquiry, details });
+  return step ? { ask: questionMessage(step) } : { done: true };
 }
 
-export function currentStep(enquiry) {
-  return nextStep(enquiry.type, enquiry.details);
+// A must-answer question skipped: ask once more, explaining. After that, whatever they say is taken.
+export function reask(store, enquiry, step) {
+  store.updateEnquiryDetails(enquiry.id, { ...enquiry.details, reasked: { ...(enquiry.details.reasked ?? {}), [step.id]: true } });
+  return { ...questionMessage(step), body: `This one really helps the team. ${step.ask}` };
+}
+
+// The type's thank-you message for this customer.
+export function thanksMessage(enquiry, { name, when }) {
+  const thanks = enquiry.details?.thanks || "Thank you, {name}! One of the team will be in touch {when}.";
+  return thanks.replaceAll("{name}", name).replaceAll("{when}", when);
 }

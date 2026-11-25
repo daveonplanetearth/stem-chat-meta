@@ -278,33 +278,20 @@ await test("Try again for the forms: the owner and the super-admin can, others c
   assert.equal((await s.call("POST", "/api/whatsapp/forms/retry")).json.error, "not_configured", "no retry on this server");
 });
 
-await test("Flows are optional: the owner just sees how enquiries are handled; why they're missing is for the super-admin", () => {
-  const connected = { display_number: "447700900200", connected_at: "2026-11-23T08:43:43Z", flowIds: { funeral: "f" } };
-  const blocked = { at: "2026-11-23T08:44:12Z", kind: "verification", flows: ["Couldn't publish the wedding Flow: Integrity requirements not met. (code 139000, subcode 4233020) [trace trace-139]"], templates: [], health: [] };
-  const owner = page({ shopStatus: "connected", connection: connected, formsProblem: blocked });
-  assert.match(owner, /Wedding and funeral enquiries: customers are asked a few quick questions in the chat/);
-  assert.doesNotMatch(owner, /forms-problem|forms-details|id="retry-forms"|verif|139000|trace-139/, "nothing for the florist to fix");
+await test("the Connected card points to Enquiries; templates Meta wouldn't take are flagged, with Meta's words for the super-admin only", () => {
+  const connected = { display_number: "447700900200", connected_at: "2026-11-23T08:43:43Z", flowIds: {} };
+  const owner = page({ shopStatus: "connected", connection: connected });
+  assert.match(owner, /Enquiries are answered with the questions you set in <a href="\/admin\/enquiries">Enquiries<\/a>/);
+  assert.doesNotMatch(owner, /forms-problem|forms-details|id="retry-forms"|Flow/, "nothing to fix");
 
-  const admin = page({ isOwner: false, shopStatus: "connected", connection: connected, formsProblem: { ...blocked, health: [{ entity: "BUSINESS", status: "LIMITED", reasons: ["Not <verified> (code 141010)"] }] } });
-  assert.match(admin, /Set-up details \(only you see this\)[\s\S]*Flows: not published\. Meta won't publish them because the business isn't verified/);
-  assert.match(admin, /code 139000, subcode 4233020\) \[trace trace-139\]/);
-  assert.match(admin, /BUSINESS LIMITED: Not &lt;verified&gt; \(code 141010\)/);
-  assert.match(admin, /id="retry-forms"/, "the super-admin can try again");
-  assert.doesNotMatch(admin, /forms-problem/, "no warning: Flows are a bonus");
-  assert.match(page({ isOwner: false, shopStatus: "connected", connection: { ...connected, flowIds: {} } }), /Flows: not published\. Not tried yet\./);
-
-  const ready = page({ shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } } });
-  assert.match(ready, /customers fill in a short WhatsApp form/);
-  assert.doesNotMatch(ready, /id="retry-forms"|forms-problem/);
-
-  // Templates Meta wouldn't take are still flagged to the owner, who can try again.
-  const templates = { ...blocked, kind: null, flows: [], templates: ["order_ready: Invalid parameter (code 100)"] };
-  const ownerTemplates = page({ shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } }, formsProblem: templates });
+  const templates = { at: "2026-11-25T08:44:12Z", templates: ["florist_enquiry_alert: Invalid parameter (code 100)"], health: [{ entity: "WABA", status: "LIMITED", reasons: ["Display name <not> approved."] }] };
+  const ownerTemplates = page({ shopStatus: "connected", connection: connected, formsProblem: templates });
   assert.match(ownerTemplates, /Some message templates weren't accepted[\s\S]*id="retry-forms"/);
-  assert.doesNotMatch(ownerTemplates, /order_ready/);
-  const adminTemplates = page({ isOwner: false, shopStatus: "connected", connection: { ...connected, flowIds: { wedding: "w", funeral: "f" } }, formsProblem: templates });
-  assert.equal(adminTemplates.match(/id="retry-forms"/g).length, 1, "one Try again button");
-  assert.match(adminTemplates, /<details id="forms-details" open>[\s\S]*order_ready: Invalid parameter/);
+  assert.doesNotMatch(ownerTemplates, /florist_enquiry_alert/);
+  const admin = page({ isOwner: false, shopStatus: "connected", connection: connected, formsProblem: templates });
+  assert.equal(admin.match(/id="retry-forms"/g).length, 1, "one Try again button");
+  assert.match(admin, /<details id="forms-details" open>[\s\S]*florist_enquiry_alert: Invalid parameter[\s\S]*WABA LIMITED: Display name &lt;not&gt; approved\./);
+  assert.doesNotMatch(page({ isOwner: false, shopStatus: "connected", connection: connected }), /forms-details/, "nothing to show when all is well");
 });
 
 console.log(`\n${passed} tests passed`);

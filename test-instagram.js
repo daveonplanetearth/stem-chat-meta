@@ -18,7 +18,8 @@ import {
 } from "./instagram.js";
 import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest, resubscribeInstagram } from "./instagram-connect.js";
 import { handleIncoming, menuMessage } from "./conversation.js";
-import { QUESTIONS, questionMessage } from "./questions.js";
+import { DEFAULT_ENQUIRY_TYPES } from "./enquiry-types.js";
+import { questionMessage } from "./questions.js";
 import { renderConnectPage } from "./connect-page.js";
 import { parseBouquetsForm, renderDetails } from "./details.js";
 import { checkInstagram } from "./instagram-check.js";
@@ -100,11 +101,11 @@ await test("the menu and the questions become quick replies within Instagram's l
   assert.deepEqual(menu.quick_replies.map((q) => q.payload), ["wedding", "funeral", "delivery", "products", "hours", "florist"]);
   for (const q of menu.quick_replies) assert.ok(q.title.length <= 20 && q.content_type === "text", q.title);
 
-  for (const [type, { steps }] of Object.entries(QUESTIONS)) {
-    for (const step of steps) {
-      const [m] = toInstagramMessages(questionMessage(type, step));
+  for (const { id: type, questions } of DEFAULT_ENQUIRY_TYPES) {
+    for (const step of questions) {
+      const [m] = toInstagramMessages(questionMessage(step));
       assert.ok(m.quick_replies.length <= 13);
-      for (const q of m.quick_replies) assert.ok(q.title.length <= 20, `${type} ${step.key}: ${q.title}`);
+      for (const q of m.quick_replies) assert.ok(q.title.length <= 20, `${type} ${step.id}: ${q.title}`);
     }
   }
   assert.equal(quickReplyTitle("Not sure, please advise"), "Not sure");
@@ -204,14 +205,14 @@ await test("a DM gets the assistant's reply on Instagram, with the customer's na
   const [, account, token, body] = sends[0];
   assert.deepEqual([account, token, body.recipient.id], [IG_ACCOUNT, "IG-long", IGSID]);
   assert.match(body.message.text, /Congratulations![\s\S]*What's the occasion\?/, "the questions in the chat: no Flows on Instagram");
-  assert.ok(body.message.quick_replies.some((q) => q.payload === "q:eventType:wedding"));
+  assert.ok(body.message.quick_replies.some((q) => q.payload === "q:occasion:0"));
   assert.deepEqual(store.customerProfile(CUSTOMER), { name: "Emma Brown", channel: "instagram", username: "emma.b" });
 
   // Tapping a quick reply answers the question; the profile isn't asked for again.
-  await handleEvent(delivery(text("Wedding", { quick_reply: { payload: "q:eventType:wedding" } })), ctx);
+  await handleEvent(delivery(text("Wedding", { quick_reply: { payload: "q:occasion:0" } })), ctx);
   assert.match(client.calls.filter((c) => c[0] === "send").at(-1)[3].message.text, /What's the date/);
   assert.equal(client.calls.filter((c) => c[0] === "profile").length, 1);
-  assert.deepEqual(store.openEnquiries()[0].details, { eventType: "Wedding" });
+  assert.deepEqual(store.openEnquiries()[0].details.answers, { occasion: "Wedding" });
 });
 
 await test("Stem Chat's own echoes are ignored; a reply typed in the Instagram app quietens the assistant", async () => {
@@ -546,7 +547,7 @@ await test("the fallback fetches new messages and handles them like webhooks: an
   await poll("2026-11-24T10:00:30Z");
   assert.equal(store.getState(CUSTOMER).handover_until, null, "our own message didn't quieten the assistant");
   assert.match(sends().at(-1)[3].message.text, /What's the date/);
-  assert.deepEqual(store.openEnquiries()[0].details, { eventType: "Wedding" });
+  assert.deepEqual(store.openEnquiries()[0].details.answers, { occasion: "Wedding" });
 
   // Nothing new: nothing sent again. A reply typed in the Instagram app counts as the team's.
   const before = sends().length;

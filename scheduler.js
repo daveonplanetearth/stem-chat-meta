@@ -5,7 +5,7 @@
 // Like conversation.js, it returns messages instead of sending them, so it can be tested offline.
 
 import { formatPhone } from "./florist.js";
-import { TYPE_LABELS, shortSummary } from "./flows.js";
+import { enquiryLabel, shortSummary } from "./flows.js";
 import { isOpenNow } from "./hours.js";
 import { londonDateKey, londonParts, toMinutes } from "./time.js";
 
@@ -48,7 +48,7 @@ export function runScheduledChecks({ store, settings, now = new Date(), options 
     const overnight = enquiries.filter((e) => new Date(e.created_at) < openedAt);
     if (overnight.length > 0) {
       const lines = overnight.map(
-        (e, i) => `${i + 1}. ${TYPE_LABELS[e.type] ?? e.type}: ${e.name ?? formatPhone(e.wa_id)} – ${shortSummary(e.type, e.details)}`
+        (e, i) => `${i + 1}. ${enquiryLabel(e.type, e.details)}: ${e.name ?? formatPhone(e.wa_id)} – ${shortSummary(e.type, e.details)}`
       );
       const count = overnight.length === 1 ? "1 enquiry" : `${overnight.length} enquiries`;
       outgoing.push({
@@ -77,7 +77,7 @@ export function runScheduledChecks({ store, settings, now = new Date(), options 
           kind: "text",
           to: "florist",
           body:
-            `⏳ ${TYPE_LABELS[e.type] ?? "Enquiry"} from ${e.name ?? formatPhone(e.wa_id)} has been waiting ${describeWait(now - created)}.\n` +
+            `⏳ ${enquiryLabel(e.type, e.details)} from ${e.name ?? formatPhone(e.wa_id)} has been waiting ${describeWait(now - created)}.\n` +
             `${shortSummary(e.type, e.details)}\n\nReply to this message to answer ${who}.`,
           relay: { customer: e.wa_id, enquiryId: e.id },
           templateFallback: { params: ["Reminder", e.name ?? formatPhone(e.wa_id), shortSummary(e.type, e.details)] },

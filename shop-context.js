@@ -1,13 +1,13 @@
 // Everything one shop needs to handle its messages, built from the database: its store and
 // settings, its WhatsApp number and Instagram account with their decrypted tokens, its florist
-// phone, Flows and templates, and a sender that uses them (each message goes out on its customer's
+// phone and templates, and a sender that uses them (each message goes out on its customer's
 // channel). The webhook, scheduler and Admin Console all work through this.
 
 import { createInstagramSender, isInstagramKey } from "./instagram.js";
 import { decryptToken } from "./tokens.js";
 import { createSender } from "./whatsapp.js";
 
-// config: app-wide settings from the environment (graphVersion, flowMode, templateLanguage,
+// config: app-wide settings from the environment (graphVersion, templateLanguage,
 // greetingGapHours, allowReset, nudgeAfterMinutes, publicUrl), and instagram: the Instagram client
 // (instagram.js), or null if Instagram isn't set up on this server.
 // keys: from parseTokenKeys, or null. fetch: replaceable in tests.
@@ -32,7 +32,6 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
     }
   }
   const phoneNumberId = connection?.phone_number_id ?? null;
-  const flowIds = connection?.flowIds ?? {};
   const templateNames = connection?.templateNames ?? {};
   const floristId = String(settings.floristAlertPhone ?? "").replace(/\D/g, "");
 
@@ -86,14 +85,12 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
     instagramProfile: instagramSender.profile,
     phoneNumberId,
     shopNumber: connection?.display_number ?? "",
-    flowIds,
     templateNames,
     floristId,
     options: {
       greetingGapHours: config.greetingGapHours,
       allowReset: config.allowReset,
       floristEnabled: Boolean(floristId),
-      flows: { wedding: flowIds.wedding ?? null, funeral: flowIds.funeral ?? null, mode: config.flowMode },
       followUpTemplate: templateNames.customerFollowUp ?? null,
       templateLanguage: config.templateLanguage,
       nudgeAfterMinutes: config.nudgeAfterMinutes,

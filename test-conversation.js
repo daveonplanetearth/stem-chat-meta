@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { detectIntent, findProductMention, handleIncoming, menuMessage } from "./conversation.js";
 import { formatOpeningHours } from "./hours.js";
-import { QUESTIONS, questionMessage } from "./questions.js";
+import { DEFAULT_ENQUIRY_TYPES } from "./enquiry-types.js";
+import { questionMessage } from "./questions.js";
 import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
@@ -120,7 +121,7 @@ await test("without a Flow, a wedding enquiry is asked one question at a time, t
   assert.equal(enquiryOf(chat).type, "wedding", "the inbox shows it straight away");
   assert.equal(chat.store.getState("447700900001").handover_until, null, "still answering, not handed over");
 
-  const [date] = await chat.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  const [date] = await chat.tap("q:occasion:0", "Wedding", tuesday10am);
   assert.match(date.body, /What's the date/);
   assert.deepEqual(date.buttons, [{ id: "q:skip", title: "Not sure yet" }]);
   const [venue] = await chat.say("Saturday 14 June 2027", tuesday10am);
@@ -132,9 +133,10 @@ await test("without a Flow, a wedding enquiry is asked one question at a time, t
   const [thanks, alert, ...rest] = await chat.say("Blush pinks and lots of greenery", tuesday10am);
   assert.match(thanks.body, /Thank you, Emma! We've got your details/);
   assert.equal(alert.to, "florist");
-  assert.match(alert.body, /Wedding enquiry[\s\S]*Event: Wedding\nDate: Saturday 14 June 2027\nVenue: Leonardslee\nBudget: £500 to £1,000\nIdeas: Blush pinks and lots of greenery/);
+  assert.match(alert.body, /Wedding or event[\s\S]*Event: Wedding\nDate: Saturday 14 June 2027\nVenue: Leonardslee\nBudget: £500 to £1,000\nIdeas: Blush pinks and lots of greenery/);
   assert.deepEqual(rest, []);
-  assert.deepEqual(enquiryOf(chat).details, { eventType: "Wedding", date: "Saturday 14 June 2027", venue: "Leonardslee", budget: "£500 to £1,000", ideas: "Blush pinks and lots of greenery" });
+  assert.deepEqual(enquiryOf(chat).details.answers, { occasion: "Wedding", date: "Saturday 14 June 2027", venue: "Leonardslee", budget: "£500 to £1,000", ideas: "Blush pinks and lots of greenery" });
+  assert.equal(enquiryOf(chat).details.title, "Wedding or event", "the enquiry keeps the type's title");
   assert.equal(chat.store.getState("447700900001").handover_reason, "wedding");
   const after = await chat.say("Thanks!", tuesday10am);
   assert.deepEqual(after.map((m) => m.to), ["florist"], "then the team takes over: passed on, no automatic reply");
@@ -148,28 +150,28 @@ await test("funeral questions are gentle, can be skipped, and a typed answer tha
   const [tribute] = await chat.say("Co-op Funeralcare", tuesday10am);
   assert.equal(tribute.kind, "list");
   assert.ok(tribute.sections[0].rows.some((r) => r.title === "Flowers for the home"), "row titles fit WhatsApp's 24 characters");
-  await chat.tap("q:tribute:wreath", "Wreath", tuesday10am);
+  await chat.tap("q:tribute:0", "Wreath", tuesday10am);
   await chat.say("about £80", tuesday10am);
   const [thanks] = await chat.tap("q:skip", "Later", tuesday10am, "button_reply");
   assert.match(thanks.body, /Thank you, Emma\. We've got everything we need for now/);
-  assert.deepEqual(enquiryOf(chat).details, { date: null, funeralDirector: "Co-op Funeralcare", tribute: "Wreath", budget: "about £80", cardMessage: null });
+  assert.deepEqual(enquiryOf(chat).details.answers, { date: null, director: "Co-op Funeralcare", tribute: "Wreath", budget: "about £80", card: null });
   assert.equal(chat.store.getState("447700900001").handover_reason, "funeral");
 });
 
 await test("a tap on an earlier question's options changes that answer, and the current question is asked again", async () => {
   const chat = makeChat();
   await chat.say("Do you do weddings?", tuesday10am);
-  await chat.tap("q:eventType:wedding", "Wedding", tuesday10am);
-  const [again] = await chat.tap("q:eventType:party", "Engagement or party", tuesday10am);
+  await chat.tap("q:occasion:0", "Wedding", tuesday10am);
+  const [again] = await chat.tap("q:occasion:1", "Engagement or party", tuesday10am);
   assert.match(again.body, /What's the date/);
-  assert.deepEqual(enquiryOf(chat).details, { eventType: "Engagement or party" });
+  assert.deepEqual(enquiryOf(chat).details.answers, { occasion: "Engagement or party" });
 });
 
 await test("off script, the questions stop and what they've said so far goes to the team", async () => {
   // Asking for a person.
   const person = makeChat({ floristEnabled: true });
   await person.say("Do you do weddings?", tuesday10am);
-  await person.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  await person.tap("q:occasion:0", "Wedding", tuesday10am);
   const [handed, alert] = await person.say("Can I just speak to someone?", tuesday10am);
   assert.match(handed.body, /^Thanks, Emma\. I've passed this on/);
   assert.match(alert.body, /Event: Wedding[\s\S]*They stopped part-way through the questions/);
@@ -180,7 +182,8 @@ await test("off script, the questions stop and what they've said so far goes to 
   await long.say("Do you do weddings?", tuesday10am);
   const story = "Hi! We're getting married on 14 June 2027 at Leonardslee, about 80 guests, budget around a thousand pounds, and we love blush pinks with lots of greenery and some white roses.";
   await long.say(story, tuesday10am);
-  assert.deepEqual(enquiryOf(long).details, { message: story });
+  assert.equal(enquiryOf(long).details.message, story);
+  assert.deepEqual(enquiryOf(long).details.answers, {});
 
   // A photo, except at the ideas question, where it's the answer.
   const photo = makeChat({ floristEnabled: true });
@@ -189,10 +192,10 @@ await test("off script, the questions stop and what they've said so far goes to 
   assert.equal(forwarded.to, "florist", "the photo is passed on");
   const ideas = makeChat({ floristEnabled: true });
   await ideas.say("Do you do weddings?", tuesday10am);
-  await ideas.tap("q:eventType:wedding", "Wedding", tuesday10am);
+  await ideas.tap("q:occasion:0", "Wedding", tuesday10am);
   await ideas.tap("q:skip", "Not sure yet", tuesday10am);
   await ideas.tap("q:skip", "Not decided yet", tuesday10am);
-  await ideas.tap("q:budget:unsure", "Not sure yet", tuesday10am);
+  await ideas.tap("q:budget:4", "Not sure yet", tuesday10am);
   const [thanks, alert2, photoOn] = await ideas.photo("Like this", tuesday10am);
   assert.match(thanks.body, /We've got your details/);
   assert.match(alert2.body, /Ideas: Like this/);
@@ -219,9 +222,9 @@ await test("'menu' ends the questions; a day later, or once the team has answere
 });
 
 await test("every question fits WhatsApp's limits", () => {
-  for (const [type, { steps }] of Object.entries(QUESTIONS)) {
-    steps.forEach((step, i) => {
-      const m = questionMessage(type, step, i === 0);
+  for (const type of DEFAULT_ENQUIRY_TYPES) {
+    type.questions.forEach((step, i) => {
+      const m = questionMessage(step, { intro: i === 0 ? type.intro : null });
       if (m.kind === "buttons") {
         assert.ok(m.buttons.length <= 3);
         for (const b of m.buttons) assert.ok(b.title.length <= 20, `button too long: ${b.title}`);

@@ -16,7 +16,7 @@ export const SETUP_STEPS = [
   "subscribe_app", // subscribe Stem Chat to the shop's WhatsApp account
   "sync_contacts", // start the contacts sync (once, within 24 hours)
   "sync_history", // start the history sync (once, within 24 hours)
-  "flows_templates", // create the shop's Flows and message templates
+  "flows_templates", // submit the shop's message templates (the id is kept from when it made Flows too)
   "finish", // mark the shop connected, awaiting its test message
 ];
 
@@ -30,10 +30,10 @@ const SOFT_STEPS = new Set(["sync_contacts", "sync_history", "flows_templates"])
 // trying again doesn't help. What was imported the first time is still in the inbox.
 const REQUEST_LIMIT = 4;
 
-// meta: from createMetaClient (meta.js). setUpFlowsAndTemplates({ shopName, wabaId, token }): creates the
-// shop's Flows and templates and returns { flowIds, templateNames }, plus flowProblems and { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
+// meta: from createMetaClient (meta.js). setUpTemplates({ shopName, wabaId, token }): submits the
+// shop's templates and returns { templateNames }, plus { error, retryable } (shop-setup.js). alert(kind, shopId, detail),
 // onConnected(shopId): hooks for the server. now: replaceable in tests.
-export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = null, alert = () => {}, onConnected = () => {}, now = () => new Date() }) {
+export function createSetupJob({ database, meta, keys, setUpTemplates = null, alert = () => {}, onConnected = () => {}, now = () => new Date() }) {
   const attemptToken = (attempt) =>
     decryptToken({ tokenEncrypted: attempt.token_encrypted, keyId: attempt.key_id }, keys, `attempt:${attempt.id_hash}`);
 
@@ -91,21 +91,14 @@ export function createSetupJob({ database, meta, keys, setUpFlowsAndTemplates = 
     sync_history: (attempt) => startSync(attempt, "history"),
 
     async flows_templates(attempt) {
-      if (!setUpFlowsAndTemplates) return { result: { skipped: true } };
+      if (!setUpTemplates) return { result: { skipped: true } };
       const shopName = database.getShop(attempt.shop_id).name;
-      const created = await setUpFlowsAndTemplates({ shopName, wabaId: attempt.waba_id, token: attemptToken(attempt) });
-      // Whatever was made is kept, even if something else couldn't be, and any problem is saved for
-      // the shop's WhatsApp tab, which offers Try again (shop-setup.js).
+      const created = await setUpTemplates({ shopName, wabaId: attempt.waba_id, token: attemptToken(attempt) });
+      // Whatever was submitted is kept, and any problem is saved for the shop's WhatsApp tab, which
+      // offers Try again (shop-setup.js).
       saveFormsOutcome(database, attempt.shop_id, created, now());
-      // Flows are optional (the chat asks instead), so Meta refusing them is news, not a failed step.
-      if (created.flowProblems) {
-        alert("flows_unpublished", attempt.shop_id, created.flowProblems.map((p) => p.error).join(" | "));
-      }
       if (created.error) return created;
-      return {
-        result: { flowIds: created.flowIds, templateNames: created.templateNames },
-        requestId: created.flowProblems?.find((p) => p.requestId)?.requestId ?? null,
-      };
+      return { result: { templateNames: created.templateNames } };
     },
 
     async finish(attempt) {

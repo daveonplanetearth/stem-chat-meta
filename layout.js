@@ -204,6 +204,7 @@ export function adminHeader({ shopName, active, waiting = 0, account = null }) {
       <a href="/admin"${current("dashboard")}>Dashboard</a>
       <a href="/admin/inbox"${current("inbox")}>Inbox${badge}</a>
       <a href="/admin/details"${current("details")}>Shop details</a>
+      <a href="/admin/enquiries"${current("enquiries")}>Enquiries</a>
       <a href="/admin/connect"${current("connect")}>Channels</a>
       ${account?.superAdmin ? `<a href="/super">All shops</a>` : ""}
       ${account ? `<a href="/account"${current("account")}>Account</a>` : ""}

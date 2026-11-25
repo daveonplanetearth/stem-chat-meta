@@ -106,6 +106,7 @@ export function openDatabase(dbPath = "data/florist.db") {
              FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_sender,
           (SELECT MIN(created_at) FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id AND e.status = 'open') AS waiting_since,
           (SELECT type FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_type,
+          (SELECT json_extract(details, '$.title') FROM enquiries e WHERE e.shop_id = c.shop_id AND e.wa_id = c.wa_id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_title,
           (SELECT MIN(created_at) FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id) AS first_at,
           EXISTS (SELECT 1 FROM messages m WHERE m.shop_id = c.shop_id AND m.wa_id = c.wa_id AND m.sender IN ('team', 'florist')) AS team_replied,
           -- Customer messages since the shop last read the conversation or replied (imported past chats don't count).

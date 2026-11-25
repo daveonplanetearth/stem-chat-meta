@@ -75,15 +75,15 @@ await test("formats UK numbers nicely", () => {
   assert.equal(formatPhone("15551234567"), "+15551234567");
 });
 
-await test("with a Flow set up, Wedding opens the form instead of asking in the chat", async () => {
+await test("WhatsApp forms (Flows) are gone: even with a Flow set up, Wedding asks its questions in the chat", async () => {
   const s = setup({ flows: { wedding: "111", mode: "draft" } });
   const [reply, ...rest] = await s.tap("wedding", tuesday10am);
-  assert.equal(reply.kind, "flow");
-  assert.equal(reply.flowId, "111");
+  assert.equal(reply.kind, "list");
+  assert.match(reply.body, /What's the occasion\?/);
   assert.equal(rest.length, 0);
 });
 
-await test("a submitted wedding form thanks the customer and alerts the florist with the details", async () => {
+await test("a wedding form sent before Flows were removed is still read: thanks, and the florist alerted with the details", async () => {
   const s = setup();
   const out = await s.customer(
     {

@@ -203,23 +203,12 @@ export const DISCONNECT_REASONS = {
 };
 
 // state: { shopStatus, connection, attempt, steps, configured, isOwner }
-// On the Connected card. Flows are optional: without them customers are asked the questions in the
-// chat, so the owner just sees which, and is only warned about templates Meta wouldn't take.
-// formsProblem is the saved problem (shop-setup.js), if any. Why the Flows weren't published, Meta's
-// own words, codes and trace IDs, and Try again, are for the super-admin only.
-const FLOWS_WHY = {
-  verification: "Meta won't publish them because the business isn't verified (health check 141010).",
-  blocked: "Meta blocked publishing (139000) without saying why. WhatsApp Manager may show a banner.",
-  other: "Meta didn't publish them.",
-};
-
+// On the Connected card: where the enquiry questions come from, and a warning if Meta wouldn't take
+// all the message templates. formsProblem is the saved problem (shop-setup.js), if any; Meta's own
+// words, codes and trace IDs are for the super-admin only.
 function formsNotice(connection, formsProblem, isOwner) {
-  const formsReady = Boolean(connection.flowIds?.wedding && connection.flowIds?.funeral);
   const templates = formsProblem?.templates ?? [];
-  const flows = formsProblem?.flows ?? [];
-  const how = `<p class="muted">Wedding and funeral enquiries: ${
-    formsReady ? "customers fill in a short WhatsApp form." : "customers are asked a few quick questions in the chat."
-  }</p>`;
+  const how = `<p class="muted">Enquiries are answered with the questions you set in <a href="/admin/enquiries">Enquiries</a>.</p>`;
   const warning = templates.length
     ? `<div class="notice err" id="forms-problem">
         <strong>Some message templates weren't accepted</strong>
@@ -227,20 +216,13 @@ function formsNotice(connection, formsProblem, isOwner) {
         ${isOwner ? `<p><button id="retry-forms" type="button">Try again</button></p>` : ""}
       </div>`
     : "";
-  if (isOwner) return how + warning;
+  if (isOwner || !templates.length) return how + warning;
 
   const health = (formsProblem?.health ?? []).map((h) => `${h.entity} ${h.status}: ${h.reasons.join(" ") || "no reason given"}`);
-  const said = [...flows, ...templates, ...health];
-  const flowsLine = formsReady
-    ? "Flows: published."
-    : `Flows: not published. ${FLOWS_WHY[formsProblem?.kind] ?? "Not tried yet."} Try again once that's sorted.`;
-  const at = formsProblem
-    ? `<p class="muted">Last tried ${esc(new Date(formsProblem.at).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }))}.</p>`
-    : "";
-  return `${how}${warning}<details id="forms-details"${templates.length ? " open" : ""}>
+  return `${how}${warning}<details id="forms-details" open>
       <summary class="muted">Set-up details (only you see this)</summary>
-      <p>${esc(flowsLine)}</p>
-      ${said.length ? `<ul>${said.map((d) => `<li><code>${esc(d)}</code></li>`).join("")}</ul>` : ""}${at}
+      <ul>${[...templates, ...health].map((d) => `<li><code>${esc(d)}</code></li>`).join("")}</ul>
+      <p class="muted">Last tried ${esc(new Date(formsProblem.at).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }))}.</p>
       <p><button id="retry-forms" type="button">Try again</button></p>
     </details>`;
 }

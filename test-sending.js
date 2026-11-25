@@ -118,7 +118,7 @@ await test("a shop whose token can't be read stays up but can't send", async () 
   assert.equal(meta.requests.length, 0);
 });
 
-await test("a shop's florist phone, Flows and templates come from its own records", async () => {
+await test("a shop's florist phone and templates come from its own records; old Flow IDs aren't used", async () => {
   const database = openDatabase(":memory:");
   const shopId = database.createShop({ name: "Petal & Stem" });
   database.forShop(shopId).saveSettings({ ...settings, floristAlertPhone: "447700900999" });
@@ -129,7 +129,7 @@ await test("a shop's florist phone, Flows and templates come from its own record
   const shop = openShop({ database, shopId, keys, config, fetch: fakeMeta().fetch });
   assert.equal(shop.floristId, "447700900999");
   assert.equal(shop.options.floristEnabled, true);
-  assert.deepEqual(shop.options.flows, { wedding: "flow.w", funeral: null, mode: "draft" });
+  assert.equal(shop.options.flows, undefined, "WhatsApp forms were removed");
   assert.equal(shop.options.followUpTemplate, "follow_up");
 });
 

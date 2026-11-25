@@ -1,19 +1,9 @@
-// WhatsApp Flows (in-chat forms) for wedding and funeral enquiries.
-// - weddingFlowJson() / funeralFlowJson(): the Flow JSON to create in WhatsApp Manager
-//   (or with `npm run setup -- flows`, which uploads it for you)
-// - flowMessage(): the interactive message that opens a Flow in the customer's chat
-// - parseFlowCompletion(): reads the answers when the customer submits the form
-// - describeEnquiry() / shortSummary(): turn the answers into text for the florist
+// Enquiry labels and summaries for the florist, and reading WhatsApp forms (Flows) sent before Flows
+// were removed on 25 Nov 2026 (each shop's own questions are asked in the chat instead, questions.js).
+// - parseFlowCompletion(): reads the answers if a customer submits a form sent before then
+// - enquiryLabel() / describeEnquiry() / shortSummary(): turn an enquiry into text for the florist
 
-// If WhatsApp Manager rejects this version, change it to the latest version its Flow builder shows.
-export const FLOW_JSON_VERSION = "6.3";
-
-export const SCREENS = {
-  wedding: "WEDDING_ENQUIRY",
-  funeral: "FUNERAL_ENQUIRY",
-};
-
-// Dropdown choices. Titles are what the customer sees (max 30 characters).
+// The old forms' dropdown choices, to read their answers.
 export const OPTIONS = {
   event_type: [
     { id: "wedding", title: "Wedding" },
@@ -52,133 +42,6 @@ export const OPTIONS = {
     { id: "unsure", title: "Not sure yet" },
   ],
 };
-
-export function weddingFlowJson() {
-  return {
-    version: FLOW_JSON_VERSION,
-    screens: [
-      {
-        id: SCREENS.wedding,
-        title: "Wedding & event flowers",
-        terminal: true,
-        success: true,
-        layout: {
-          type: "SingleColumnLayout",
-          children: [
-            {
-              type: "TextBody",
-              text: "Tell us a little about your day and we'll be in touch with ideas and prices.",
-            },
-            { type: "Dropdown", name: "event_type", label: "Type of event", required: true, "data-source": OPTIONS.event_type },
-            { type: "DatePicker", name: "event_date", label: "Date of the event", required: true },
-            {
-              type: "TextInput",
-              name: "venue",
-              label: "Venue",
-              "input-type": "text",
-              required: true,
-              "helper-text": "For example: Leonardslee, Horsham",
-            },
-            { type: "Dropdown", name: "guests", label: "Number of guests", required: false, "data-source": OPTIONS.guests },
-            { type: "Dropdown", name: "budget", label: "Budget for flowers", required: true, "data-source": OPTIONS.wedding_budget },
-            {
-              type: "TextArea",
-              name: "ideas",
-              label: "Colours or ideas",
-              required: false,
-              "helper-text": "Colours, favourite flowers, or the style you like",
-            },
-            {
-              type: "Footer",
-              label: "Send enquiry",
-              "on-click-action": {
-                name: "complete",
-                payload: {
-                  enquiry_type: "wedding",
-                  event_type: "${form.event_type}",
-                  event_date: "${form.event_date}",
-                  venue: "${form.venue}",
-                  guests: "${form.guests}",
-                  budget: "${form.budget}",
-                  ideas: "${form.ideas}",
-                },
-              },
-            },
-          ],
-        },
-      },
-    ],
-  };
-}
-
-export function funeralFlowJson() {
-  return {
-    version: FLOW_JSON_VERSION,
-    screens: [
-      {
-        id: SCREENS.funeral,
-        title: "Funeral flowers",
-        terminal: true,
-        success: true,
-        layout: {
-          type: "SingleColumnLayout",
-          children: [
-            {
-              type: "TextBody",
-              text: "We're so sorry for your loss. Share what you can, and we'll take care of the rest.",
-            },
-            { type: "DatePicker", name: "funeral_date", label: "Date of the funeral", required: true },
-            {
-              type: "TextInput",
-              name: "funeral_director",
-              label: "Funeral director",
-              "input-type": "text",
-              required: true,
-              "helper-text": "So we know where to deliver",
-            },
-            { type: "Dropdown", name: "tribute", label: "Type of tribute", required: true, "data-source": OPTIONS.tribute },
-            { type: "Dropdown", name: "budget", label: "Budget", required: true, "data-source": OPTIONS.funeral_budget },
-            { type: "TextInput", name: "in_memory_of", label: "In memory of", "input-type": "text", required: false },
-            { type: "TextArea", name: "card_message", label: "Message for card", required: false },
-            {
-              type: "Footer",
-              label: "Send details",
-              "on-click-action": {
-                name: "complete",
-                payload: {
-                  enquiry_type: "funeral",
-                  funeral_date: "${form.funeral_date}",
-                  funeral_director: "${form.funeral_director}",
-                  tribute: "${form.tribute}",
-                  budget: "${form.budget}",
-                  in_memory_of: "${form.in_memory_of}",
-                  card_message: "${form.card_message}",
-                },
-              },
-            },
-          ],
-        },
-      },
-    ],
-  };
-}
-
-// The interactive message that shows a "Start enquiry" button which opens the Flow.
-export function flowMessage({ type, flowId, mode, waId, now = new Date() }) {
-  const intro = {
-    wedding: "Congratulations! Tap below to tell us about your wedding or event. It only takes a minute.",
-    funeral: "We're so sorry for your loss. Tap below to share the details, and we'll take care of everything for you.",
-  };
-  return {
-    kind: "flow",
-    body: intro[type],
-    cta: type === "wedding" ? "Start enquiry" : "Share details",
-    flowId,
-    screen: SCREENS[type],
-    token: `${type}:${waId}:${now.getTime()}`,
-    mode: mode === "published" ? "published" : "draft",
-  };
-}
 
 function labelFor(list, id) {
   return OPTIONS[list].find((o) => o.id === id)?.title ?? id;
@@ -277,19 +140,36 @@ const FIELD_LABELS = {
   message: "Their message",
 };
 
-// Lines like "Date: Monday 14 June 2027" for every answered field.
+// An enquiry's name for the florist: the enquiry type's title as it was when the enquiry started (the
+// shop's own types, enquiry-types.js), else Stem Chat's name for it.
+export function enquiryLabel(type, details = {}) {
+  if (details?.title) return details.title;
+  return TYPE_LABELS[type] ?? (type ? type.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase()) : "New enquiry");
+}
+
+// The answers of an enquiry asked in the chat (questions.js), as [label, answer] in the order asked.
+function answered(details) {
+  const answers = details.answers ?? {};
+  return details.questions.filter((q) => answers[q.id]).map((q) => [q.label, answers[q.id]]);
+}
+
+// Lines like "Date: Monday 14 June 2027" for every answered question (or field, for older enquiries).
 export function describeEnquiry(details = {}) {
-  return Object.entries(details)
-    .filter(([, value]) => value)
+  if (Array.isArray(details?.questions)) {
+    return [...answered(details), ...(details.message ? [["Their message", details.message]] : [])].map(([label, value]) => `${label}: ${value}`);
+  }
+  return Object.entries(details ?? {})
+    .filter(([key, value]) => value && key !== "title")
     .map(([key, value]) => `${FIELD_LABELS[key] ?? key}: ${value}`);
 }
 
 // A short one-line summary, used in template alerts and lists (max ~60 characters).
 export function shortSummary(type, details = {}) {
   let text;
-  if (type === "wedding") text = [details.date, details.venue].filter(Boolean).join(", ");
+  if (Array.isArray(details?.questions)) text = answered(details).slice(0, 2).map(([, value]) => value).join(", ") || details.message || "";
+  else if (type === "wedding") text = [details.date, details.venue].filter(Boolean).join(", ");
   else if (type === "funeral") text = [details.tribute, details.date].filter(Boolean).join(", ");
-  else text = details.lastMessage ?? "";
-  text = text || TYPE_LABELS[type] || "New enquiry";
+  else text = details?.lastMessage ?? "";
+  text = text || enquiryLabel(type, details);
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 }

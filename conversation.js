@@ -6,61 +6,52 @@
 //   { kind: "text", body, replyTo? }
 //   { kind: "list", body, button, sections, footer? }   (tappable menu, up to 10 rows)
 //   { kind: "buttons", body, buttons: [{ id, title }] } (up to 3 reply buttons)
-//   { kind: "flow", body, cta, flowId, screen, token, mode }  (opens a WhatsApp Flow form)
 // A text message may also carry cards: { intro, items: [{ title, subtitle, imageUrl, url }], outro },
 // which Instagram shows as a swipeable carousel of product cards; WhatsApp sends the text instead.
-// Wedding and funeral enquiries open the shop's Flow if it has one, or else are asked one question
-// at a time in the chat (questions.js).
+// The shop's enquiry types (wedding, funeral and its own, enquiry-types.js) ask their questions one at a
+// time in the chat (questions.js), on WhatsApp and Instagram alike.
 // Messages with `to: "florist"` go to the florist's phone instead of the customer (see florist.js).
 
 import { checkDelivery, findPostcodeInText, normalisePostcode } from "./delivery.js";
 import { enquiryAlert, forwardToFlorist } from "./florist.js";
-import { flowMessage, parseFlowCompletion } from "./flows.js";
+import { enquiryTypesFor, findEnquiryType, fixedIntent, matchEnquiryType } from "./enquiry-types.js";
+import { parseFlowCompletion } from "./flows.js";
 import { closedMessage, formatOpeningHours, isOpenNow, openMessage, replyWhen } from "./hours.js";
-import { activeQuestions, answerQuestion, currentStep, readAnswer, startQuestions } from "./questions.js";
+import { activeQuestions, answerQuestion, currentStep, readAnswer, reask, startQuestions, thanksMessage } from "./questions.js";
 
 const HOUR = 60 * 60 * 1000;
 const HANDOVER_HOURS = 24;
-const MENU_CHOICES = ["wedding", "funeral", "delivery", "products", "hours", "florist", "menu"];
 
-// The welcome menu. WhatsApp limits: row title 24 chars, description 72, button 20, max 10 rows.
+// The welcome menu: the shop's enquiry types (enquiry-types.js), then the four the menu always has.
+// WhatsApp limits: row title 24 chars, description 72, button 20, max 10 rows (6 types + 4 fixed).
+const FIXED_ROWS = [
+  { id: "delivery", title: "Delivery question", description: "Check delivery to your postcode" },
+  { id: "products", title: "Bouquets and prices", description: "Our most popular bouquets" },
+  { id: "hours", title: "Opening hours", description: "When we're open and where to find us" },
+  { id: "florist", title: "Talk to the florist", description: "Send a message to the team" },
+];
+
 export function menuMessage(settings, body) {
+  const types = enquiryTypesFor(settings).map((t) => ({ id: t.id, title: t.menuTitle, description: t.menuDescription || "" }));
   return {
     kind: "list",
     body,
     button: "See options",
     footer: `${settings.shopName}, ${settings.town}`,
-    sections: [
-      {
-        title: "How can we help?",
-        rows: [
-          { id: "wedding", title: "Wedding or event", description: "Flowers for your big day or a special event" },
-          { id: "funeral", title: "Funeral flowers", description: "Tributes and sympathy flowers" },
-          { id: "delivery", title: "Delivery question", description: "Check delivery to your postcode" },
-          { id: "products", title: "Bouquets and prices", description: "Our most popular bouquets" },
-          { id: "hours", title: "Opening hours", description: "When we're open and where to find us" },
-          { id: "florist", title: "Talk to the florist", description: "Send a message to the team" },
-        ],
-      },
-    ],
+    sections: [{ title: "How can we help?", rows: [...types, ...FIXED_ROWS] }],
   };
 }
 
-// Simple keyword matching for typed messages. Order matters: first match wins.
-const INTENTS = [
-  ["menu", /^(menu|options|help|start|main menu)$/],
-  ["florist", /\b(real person|human|someone|speak to|talk to|call me|ring me)\b/],
-  ["funeral", /\b(funeral|sympathy|wreath|condolence|passed away|tribute)\b/],
-  ["wedding", /\b(wedding|weddings|bride|bridal|engaged|event|events)\b/],
-  ["delivery", /\bdeliver/],
-  ["hours", /\b(open|opening|hours|close|closing|what time|address|where are you|located|location|find you|directions|parking)\b/],
-  ["products", /\b(bouquet|bouquets|prices|price list|how much|what do you sell|range)\b/],
-];
+// Is this a menu choice (a fixed one, the menu itself, or one of the shop's enquiry types)?
+const isMenuChoice = (id, settings) => id === "menu" || FIXED_ROWS.some((r) => r.id === id) || Boolean(findEnquiryType(settings, id));
 
-export function detectIntent(text) {
+// What a typed message is asking for. Order matters: the menu and asking for a person first, then the
+// shop's enquiry types by their keywords, then delivery, opening hours and bouquets.
+export function detectIntent(text, settings = {}) {
   if (!text) return null;
-  const lower = text.toLowerCase();
-  return INTENTS.find(([, pattern]) => pattern.test(lower))?.[0] ?? null;
+  const fixed = fixedIntent(text);
+  if (fixed === "menu" || fixed === "florist") return fixed;
+  return matchEnquiryType(text, settings) ?? fixed;
 }
 
 function normalise(text) {
@@ -125,21 +116,20 @@ function bouquetCards(products = [], outro) {
   };
 }
 
-// After a Flow is sent or the questions are answered.
+// After a WhatsApp form (Flow) sent before Flows were removed is submitted.
 function thanksFor(type, greetName, when) {
   return type === "wedding"
     ? `Thank you, ${greetName}! We've got your details. If you have any inspiration photos, send them here. One of the team will be in touch ${when}.`
     : `Thank you, ${greetName}. We've got everything we need for now, and one of the team will be in touch ${when}. If there's anything else, just send it here.`;
 }
 
-// A message while the customer is part-way through the wedding or funeral questions.
+// A message while the customer is part-way through an enquiry type's questions.
 function answerInChat(ctx, enquiry, { choice, text, message }) {
   const step = currentStep(enquiry);
-  const read = step
-    ? readAnswer(enquiry.type, step, { choice, text, message, wantsPerson: detectIntent(text) === "florist" })
-    : { stop: "done" };
+  const read = step ? readAnswer(enquiry, step, { choice, text, message }) : { stop: "done" };
+  if (read.reask) return [reask(ctx.store, enquiry, step)];
   if (!read.stop) {
-    const next = answerQuestion(ctx.store, enquiry, read.key, read.answer);
+    const next = answerQuestion(ctx.store, enquiry, read.questionId, read.answer);
     if (next.ask) return [next.ask];
     return finishQuestions(ctx, enquiry.id, { forward: message.type === "image" ? message : null });
   }
@@ -157,7 +147,7 @@ function finishQuestions(ctx, enquiryId, { early = false, forward: forwarded = n
   store.setHandover(from, enquiry.type, new Date(now.getTime() + HANDOVER_HOURS * HOUR));
   const thanks = early
     ? `Thanks, ${greetName}. I've passed this on, and one of the team will be in touch ${when}. Just send anything else here.`
-    : thanksFor(enquiry.type, greetName, when);
+    : thanksMessage(enquiry, { name: greetName, when });
   const replies = [{ kind: "text", body: thanks }];
   if (options.floristEnabled) {
     const note = early ? "They stopped part-way through the questions." : undefined;
@@ -192,24 +182,19 @@ function forward(ctx, message, text) {
 
 // Replies for each menu choice (also used when a typed message matches a keyword).
 async function replyToChoice(id, ctx) {
-  const { settings, store, from, now, options } = ctx;
+  const { settings, store, from, now } = ctx;
   const when = replyWhen(settings, now);
   const open = isOpenNow(settings, now);
-  const flows = options.flows ?? {};
+
+  // One of the shop's enquiry types: its questions, in the chat.
+  const type = findEnquiryType(settings, id);
+  if (type) return startQuestions({ store, from, now, type, whileOpen: open });
 
   switch (id) {
     case "menu":
       store.clearHandover(from);
       store.setAwaiting(from, null);
       return [menuMessage(settings, "How can we help? Choose an option below.")];
-
-    case "wedding":
-    case "funeral":
-      // With a Flow set up, open the form. Otherwise ask the questions in the chat, one at a time.
-      if (flows[id]) {
-        return [flowMessage({ type: id, flowId: flows[id], mode: flows.mode, waId: from, now })];
-      }
-      return startQuestions({ store, from, now, type: id, whileOpen: open });
 
     case "delivery":
       store.setAwaiting(from, "postcode");
@@ -330,7 +315,7 @@ export async function handleIncoming({
     return replies;
   }
 
-  const intent = choice?.id ?? detectIntent(text);
+  const intent = choice?.id ?? detectIntent(text, settings);
 
   // Handed over to the team: pass messages to the florist, unless they ask for the menu.
   if (inHandover(state, now) && intent !== "menu") {
@@ -341,12 +326,12 @@ export async function handleIncoming({
   const questions = activeQuestions(store, state, now);
   if (state.awaiting?.startsWith("questions:") && !questions) store.setAwaiting(from, null);
   if (questions) {
-    if (intent === "menu" || (choice && MENU_CHOICES.includes(choice.id))) store.setAwaiting(from, null);
+    if (intent === "menu" || (choice && isMenuChoice(choice.id, settings))) store.setAwaiting(from, null);
     else return answerInChat(ctx, questions, { choice, text, message });
   }
 
   // A tapped menu row or button.
-  if (choice && MENU_CHOICES.includes(choice.id)) {
+  if (choice && isMenuChoice(choice.id, settings)) {
     return replyToChoice(choice.id, ctx);
   }
 

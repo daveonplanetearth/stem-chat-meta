@@ -21,7 +21,7 @@ export const STEP_LABELS = {
   subscribe_app: "Linking Stem Chat",
   sync_contacts: "Syncing contacts",
   sync_history: "Syncing past chats",
-  flows_templates: "Creating your menus",
+  flows_templates: "Setting up message templates",
   finish: "Finishing",
 };
 

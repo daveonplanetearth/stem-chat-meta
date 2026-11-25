@@ -45,7 +45,6 @@ const {
   MESSAGE_RETENTION_DAYS = "365",
   GREETING_GAP_HOURS = "12",
   TEST_MODE = "false",
-  FLOW_MODE = "draft",
   TEMPLATE_LANGUAGE = "en_GB",
   NUDGE_AFTER_MINUTES = "120",
   CHECK_EVERY_MINUTES = "5",
@@ -124,7 +123,6 @@ const instagramClient = createInstagramClient({ appId: META_APP_ID, appSecret: A
 const config = {
   instagram: instagramClient.configured ? instagramClient : null,
   graphVersion: GRAPH_VERSION,
-  flowMode: FLOW_MODE,
   templateLanguage: TEMPLATE_LANGUAGE,
   greetingGapHours: Number(GREETING_GAP_HOURS),
   allowReset: TEST_MODE === "true",
@@ -175,12 +173,12 @@ function alertDavid(kind, shopId, detail) {
 
 // The background job that finishes connecting a shop after Meta's pop-up (setup-job.js).
 const meta = createMetaClient({ appId: META_APP_ID, appSecret: APP_SECRET, graphVersion: GRAPH_VERSION });
-const setUpFlowsAndTemplates = createShopSetup({ meta, templateLanguage: TEMPLATE_LANGUAGE });
+const setUpTemplates = createShopSetup({ meta, templateLanguage: TEMPLATE_LANGUAGE });
 const setupJob = createSetupJob({
   database,
   keys,
   meta,
-  setUpFlowsAndTemplates,
+  setUpTemplates,
   alert: alertDavid,
   // A newly connected (or failed) shop's context is rebuilt, so it uses its new number straight away.
   onConnected: (id) => shops.delete(id),
@@ -195,7 +193,7 @@ const connectContext = {
   onQueued: () => setupJob.runDue().catch((err) => console.error("Set-up job failed:", err)),
   // The WhatsApp tab's Try again for the forms and templates; the shop's context is then rebuilt so
   // newly published forms are used straight away.
-  retryForms: keys ? createFormsRetry({ database, keys, setUpFlowsAndTemplates }) : null,
+  retryForms: keys ? createFormsRetry({ database, keys, setUpTemplates }) : null,
   onFormsChanged: (id) => shops.delete(id),
 };
 
@@ -385,7 +383,6 @@ function adminContextFor(id) {
     store: s.store,
     floristId: s.floristId,
     shopNumber: s.shopNumber ? `+${s.shopNumber}` : "",
-    forms: s.flowIds.wedding || s.flowIds.funeral ? `WhatsApp forms (${FLOW_MODE})` : "Questions in the chat",
     templates: Boolean(s.templateNames.floristAlert || s.templateNames.customerFollowUp),
     instagramUsername: database.activeInstagram(id)?.username ?? null,
     getSettings: s.getSettings,
@@ -454,8 +451,7 @@ server.listen(Number(PORT), () => {
         (s.connected ? `WhatsApp +${s.shopNumber || s.phoneNumberId}` : "no WhatsApp number connected") +
         `, automation ${s.isEnabled() ? "on" : "off"}, ${isOpenNow(s.getSettings()) ? "open" : "closed"} now, ` +
         `${s.instagramAccountId ? `Instagram ${s.instagramConnected ? "connected" : "not sending"}` : "no Instagram"}, ` +
-        `florist relay ${s.floristId ? "on" : "off"}, ` +
-        `forms: ${s.flowIds.wedding || s.flowIds.funeral ? `Flows (${FLOW_MODE})` : "chat questions"}`
+        `florist relay ${s.floristId ? "on" : "off"}`
     );
   }
   if (config.allowReset) console.log(`Test mode: send "reset" on WhatsApp to clear your conversation state`);
