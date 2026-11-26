@@ -22,6 +22,8 @@ const POST_FIELDS = {
   price: "price",
   publicReply: "public_reply",
   dmText: "dm_text",
+  link: "link",
+  buttonLabel: "button_label",
   scheduledAt: "scheduled_at",
   publishedAt: "published_at",
   containerId: "container_id",
@@ -67,6 +69,8 @@ export function toPost(row) {
     price: row.price,
     publicReply: row.public_reply,
     dmText: row.dm_text,
+    link: row.link,
+    buttonLabel: row.button_label,
     scheduledAt: row.scheduled_at,
     publishedAt: row.published_at,
     containerId: row.container_id,
@@ -108,8 +112,8 @@ export function createPostStore(db) {
   const statements = {
     insertPost: db.prepare(`
       INSERT INTO posts (shop_id, source, state, paused, ig_media_id, permalink, thumbnail_url, caption, photo_path, keyword,
-        product, price, public_reply, dm_text, scheduled_at, published_at, created_at, updated_at)
-      VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        product, price, public_reply, dm_text, link, button_label, scheduled_at, published_at, created_at, updated_at)
+      VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     getPost: db.prepare(`SELECT * FROM posts WHERE shop_id = ? AND id = ?`),
     listPosts: db.prepare(`SELECT * FROM posts WHERE shop_id = ? AND state != 'cancelled' ORDER BY COALESCE(published_at, scheduled_at, created_at) DESC, id DESC LIMIT ?`),
@@ -169,10 +173,10 @@ export function createPostStore(db) {
   function forShop(shopId) {
     return {
       // Returns the new post's id. Throws if the keyword is already in use on another active post.
-      createPost({ source = "stem_chat", state, igMediaId = null, permalink = null, thumbnailUrl = null, caption = null, photoPath = null, keyword, product = null, price = null, publicReply, dmText, scheduledAt = null, publishedAt = null, at = new Date() }) {
+      createPost({ source = "stem_chat", state, igMediaId = null, permalink = null, thumbnailUrl = null, caption = null, photoPath = null, keyword, product = null, price = null, publicReply, dmText, link = null, buttonLabel = null, scheduledAt = null, publishedAt = null, at = new Date() }) {
         const result = statements.insertPost.run(
           shopId, source, state, igMediaId, permalink, thumbnailUrl, caption, photoPath, keyword, product, price, publicReply, dmText,
-          iso(scheduledAt), iso(publishedAt), at.toISOString(), at.toISOString()
+          link, buttonLabel, iso(scheduledAt), iso(publishedAt), at.toISOString(), at.toISOString()
         );
         return Number(result.lastInsertRowid);
       },

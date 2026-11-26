@@ -16,14 +16,15 @@ import {
   readInstagramEvent,
   toInstagramMessages,
 } from "./instagram.js";
-import { checkInstagramTokens, handleInstagramConnect, parseSignedRequest, resubscribeInstagram } from "./instagram-connect.js";
+import { checkInstagramTokens, checkMessagesVisible, handleInstagramConnect, messagesProblem, parseSignedRequest, resubscribeInstagram } from "./instagram-connect.js";
 import { handleIncoming, menuMessage } from "./conversation.js";
 import { DEFAULT_ENQUIRY_TYPES } from "./enquiry-types.js";
 import { questionMessage } from "./questions.js";
 import { renderConnectPage } from "./connect-page.js";
 import { parseBouquetsForm, renderDetails } from "./details.js";
 import { checkInstagram } from "./instagram-check.js";
-import { pollInstagram } from "./instagram-poll.js";
+import { createPollState, pollInstagram } from "./instagram-poll.js";
+import { WEBHOOK_KEYS, createUsageMonitor } from "./meta-usage.js";
 import { openShop } from "./shop-context.js";
 import { openDatabase } from "./store.js";
 import { decryptToken, encryptToken, newTokenKey, parseTokenKeys } from "./tokens.js";
@@ -315,8 +316,11 @@ await test("Connect Instagram: Meta's login and back; the shared account is link
   assert.deepEqual([c.ig_user_id, c.username, c.name, c.health, c.client_business_id, c.token_expires_at], [IG_ACCOUNT, "boulevardflorists", "Boulevard Florists", "green", "1537330778220001", null]);
   assert.equal(decryptToken({ tokenEncrypted: c.token_encrypted, keyId: c.key_id }, keys, `instagram:${h.shopId}`), "IG-system");
   assert.ok(!c.token_encrypted.includes("IG-system"));
-  assert.deepEqual(h.client.calls.map((x) => x[0]), ["exchangeCode", "accounts", "account", "business", "subscribe"]);
-  assert.deepEqual(h.client.calls.at(-1).slice(1), [IG_ACCOUNT, "IG-system"], "the shared account is subscribed");
+  assert.deepEqual(h.client.calls.map((x) => x[0]), ["exchangeCode", "accounts", "account", "business", "subscribe", "conversations"]);
+  assert.deepEqual(h.client.calls.find((x) => x[0] === "subscribe").slice(1), [IG_ACCOUNT, "IG-system"], "the shared account is subscribed");
+  // Meta lists no conversations (as under the wrong business portfolio): saved for the Channels card, and David told.
+  assert.equal(messagesProblem(h.database.forShop(h.shopId)).kind, "no_conversations");
+  assert.match(h.alerts.find((a) => a.kind === "instagram_messages_hidden").detail, /Meta lists no conversations \(business 1537330778220001\)/);
   assert.deepEqual(h.client.calls[0].slice(1), ["abc", "https://app.example/connect/instagram/callback"], "the code without Instagram's #_");
   assert.deepEqual(h.changed, [h.shopId]);
 
@@ -572,6 +576,104 @@ await test("the fallback fetches new messages and handles them like webhooks: an
   assert.equal(database.activeInstagram(shopId).last_webhook_at, null, "fetching isn't counted as a webhook");
 });
 
+await test("checking DMs within Meta's limits: every 2 minutes when quiet, fast while a chat is active, every 5 with working webhooks, fast again if they miss one, never while paused", async () => {
+  const messages = [];
+  const client = fakeClient({
+    conversations: () => ok({ data: [{ id: "conv-1", updated_time: messages.at(-1)?.created_time ?? "2026-11-24T09:00:00+0000" }] }),
+    conversationMessages: () => ok({ id: "conv-1", messages: { data: [...messages].reverse() } }),
+  });
+  const { database, store, ctx } = shopWithInstagram({ client });
+  const state = createPollState();
+  let t = new Date("2026-11-25T12:00:00Z").getTime();
+  const usage = createUsageMonitor({ now: () => t });
+  const listings = () => client.calls.filter((c) => c[0] === "conversations").length;
+  // The timer ticks every 10 seconds for `seconds`.
+  const tick = async (seconds) => {
+    for (let i = 0; i < seconds / 10; i++) {
+      t += 10 * 1000;
+      await pollInstagram({ database, keys, client, ctx, now: () => new Date(t), state, fast: 10 * 1000, usage });
+    }
+  };
+  const quiet = [console.log, console.warn];
+  console.log = console.warn = () => {};
+  try {
+    await pollInstagram({ database, keys, client, ctx, now: () => new Date(t), state, usage }); // notes where to start
+    await tick(600);
+    assert.ok(listings() >= 4 && listings() <= 5, `quiet: about every 2 minutes (${listings()} in 10 minutes)`);
+
+    const before = listings();
+    messages.push({ id: "m_1", created_time: new Date(t).toISOString().replace(/\.\d+Z$/, "+0000"), from: { id: IGSID }, to: { data: [{ id: IG_ACCOUNT }] }, message: "Do you do weddings?" });
+    await tick(240);
+    assert.ok(listings() - before >= 12, `active: every 10 seconds once it's seen (${listings() - before} in 4 minutes)`);
+
+    // A real webhook arrives: from then on, a safety net every 5 minutes.
+    const webhookCtx = { ...ctx, instagramSeen: () => {}, now: () => new Date(t) };
+    await handleEvent(delivery(fromCustomer({ mid: "m_hook", text: "Hello again" }, t), IG_ACCOUNT), webhookCtx);
+    assert.equal(store.getKv(WEBHOOK_KEYS.messages.seen), new Date(t).toISOString());
+    const withHooks = listings();
+    await tick(600);
+    assert.ok(listings() - withHooks <= 2, `webhooks working: every 5 minutes (${listings() - withHooks} in 10 minutes)`);
+
+    // Checking finds a customer's message the webhooks never brought: fast again.
+    messages.push({ id: "m_missed", created_time: new Date(t - 2 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "+0000"), from: { id: IGSID }, to: { data: [{ id: IG_ACCOUNT }] }, message: "Are you open Sunday?" });
+    await tick(300);
+    assert.ok(store.getKv(WEBHOOK_KEYS.messages.missed), "noted as missed by webhooks");
+    const missed = listings();
+    await tick(60);
+    assert.ok(listings() - missed >= 5, "checked every 10 seconds again");
+
+    // Meta's usage at 85%: no checks at all.
+    usage.record(new Headers({ "x-app-usage": JSON.stringify({ call_count: 85 }) }));
+    const paused = listings();
+    await tick(600);
+    assert.equal(listings(), paused);
+  } finally {
+    [console.log, console.warn] = quiet;
+  }
+});
+
+await test("the Instagram client hands every response's headers to the usage monitor", async () => {
+  const seen = [];
+  const fetch = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "x-app-usage": JSON.stringify({ call_count: 42 }) } });
+  const client = createInstagramClient({ appId: "1", appSecret: "s", configId: "c", fetch, onResponse: (headers, reply) => seen.push([headers.get("x-app-usage"), reply.ok]) });
+  await client.conversations(IG_ACCOUNT, "t");
+  assert.deepEqual(seen, [['{"call_count":42}', true]]);
+});
+
+await test("can Stem Chat see the DMs? warned on the Channels card if Meta lists none or message access is off; cleared once polling sees conversations", async () => {
+  let listed = { data: [] };
+  const client = fakeClient({ conversations: () => (typeof listed === "function" ? listed() : ok(listed)) });
+  const { database, shopId, store, ctx } = shopWithInstagram({ client });
+  const connection = database.activeInstagram(shopId);
+  const card = (problem) =>
+    renderConnectPage({ settings, shopStatus: "details_done", connection: null, attempt: null, configured: true, isOwner: true, instagram: { configured: true, connection, messagesProblem: problem } });
+
+  assert.equal(await checkMessagesVisible({ database, client, shopId, igUserId: IG_ACCOUNT, token: "t" }), "no_conversations");
+  const warned = card(messagesProblem(store));
+  assert.match(warned, /id="instagram-messages-problem"[\s\S]*can't see this account's messages yet[\s\S]*choose a business portfolio/);
+  assert.match(warned, /href="\/api\/instagram\/connect">Reconnect Instagram/);
+  assert.doesNotMatch(card(null), /instagram-messages-problem/);
+
+  listed = () => no("(#200) The account owner has disabled access to Instagram Direct Messaging Outside of Instagram App.", 200);
+  assert.equal(await checkMessagesVisible({ database, client, shopId, igUserId: IG_ACCOUNT, token: "t" }), "access_off");
+  assert.match(card(messagesProblem(store)), /Allow access to messages/);
+  listed = () => no("An unexpected error has occurred", 2);
+  assert.equal(await checkMessagesVisible({ database, client, shopId, igUserId: IG_ACCOUNT, token: "t" }), null);
+  assert.equal(messagesProblem(store).kind, "access_off", "a busy Meta changes nothing");
+
+  // Polling clears it as soon as Meta lists a conversation.
+  listed = { data: [{ id: "conv-1", updated_time: "2026-11-25T08:00:00+0000" }] };
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await pollInstagram({ database, keys, client, ctx, now: () => new Date("2026-11-25T12:00:00Z") });
+    await pollInstagram({ database, keys, client, ctx, now: () => new Date("2026-11-25T12:00:10Z") });
+  } finally {
+    console.log = quiet;
+  }
+  assert.equal(messagesProblem(store), null);
+});
+
 await test("catching up after an outage: messages older than 10 minutes are saved for the inbox but the assistant doesn't answer them", async () => {
   const messages = [];
   const client = fakeClient({
@@ -595,7 +697,8 @@ await test("on start-up, each connected account is subscribed again; a refusal i
   console.log = () => {};
   try {
     assert.deepEqual(await resubscribeInstagram({ database, keys, client, alert: (kind, id, detail) => alerts.push({ kind, id, detail }) }), { subscribed: 1, failed: 0 });
-    assert.deepEqual(client.calls.at(-1).slice(0, 3), ["subscribe", IG_ACCOUNT, "IG-long"]);
+    assert.deepEqual(client.calls.find((c) => c[0] === "subscribe").slice(0, 3), ["subscribe", IG_ACCOUNT, "IG-long"]);
+    assert.equal(messagesProblem(database.forShop(shopId)).kind, "no_conversations", "start-up checks the DMs can be seen too");
 
     const refusing = fakeClient({ subscribe: no("Invalid OAuth access token", 190) });
     const warn = console.warn;

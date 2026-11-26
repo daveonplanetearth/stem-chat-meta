@@ -457,6 +457,15 @@ export const MIGRATIONS = [
       addColumns(db, "instagram_connections", { permissions: "TEXT" });
     },
   },
+  {
+    version: 13,
+    name: "A link button on comment keyword DMs",
+    // posts.link: a web page the DM's button opens (e.g. the product on the shop's website), or null
+    // for a DM without a button. posts.button_label: the button's words.
+    up(db) {
+      addColumns(db, "posts", { link: "TEXT", button_label: "TEXT" });
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

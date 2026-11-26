@@ -12,10 +12,13 @@ import { conversationDetail } from "./inbox.js";
 import { claimEcho } from "./instagram.js";
 import { checkPhoto, jpegSize } from "./jpeg.js";
 import {
+  DEFAULT_BUTTON_LABEL,
   DEFAULT_DM,
+  DEFAULT_LINK,
   DEFAULT_PUBLIC_REPLY,
   checkPostFields,
   commentMatches,
+  createCommentPollState,
   fillPlaceholders,
   handleComment,
   plainError,
@@ -23,6 +26,7 @@ import {
   retryMatches,
   wordsOf,
 } from "./keywords.js";
+import { WEBHOOK_KEYS, createUsageMonitor } from "./meta-usage.js";
 import { fromLocalInput, handlePosts, photoFromDataUrl, toLocalInput } from "./posts-page.js";
 import { deleteOldPhotos, publishDue, publishPost, savePhoto, servePhoto } from "./publishing.js";
 import { openShop } from "./shop-context.js";
@@ -122,8 +126,52 @@ await test("checks: one word, unique among active posts, placeholders filled fro
   const taken = checkPostFields(good, { takenBy: () => ({ caption: "Peony season", publishedAt: NOW }) }).join();
   assert.match(taken, /"RUBY" is already the keyword on another post \(Peony season, 25 Nov\)/);
   assert.match(checkPostFields({ ...good, caption: "#a ".repeat(31) }, { withCaption: true }).join(), /up to 30 hashtags/);
+  // The DM's button: a web address, words for the button, and Meta's shorter limit for the DM.
+  const withButton = { ...good, link: DEFAULT_LINK, buttonLabel: DEFAULT_BUTTON_LABEL };
+  assert.deepEqual(checkPostFields(withButton), []);
+  for (const link of ["flowerscrawley.co.uk", "javascript:alert(1)", "https://localhost/x", "ftp://example.com/a"]) assert.match(checkPostFields({ ...withButton, link }).join(), /must be a web address/, link);
+  assert.match(checkPostFields({ ...withButton, buttonLabel: "" }).join(), /Add the words for the button/);
+  assert.match(checkPostFields({ ...withButton, buttonLabel: "x".repeat(21) }).join(), /button's words can be up to 20/);
+  assert.match(checkPostFields({ ...withButton, dmText: "x".repeat(641) }).join(), /With a button, the DM can be up to 640/);
+  assert.deepEqual(checkPostFields({ ...good, dmText: "x".repeat(641), buttonLabel: "" }), [], "without a link, neither matters");
   assert.equal(fillPlaceholders(DEFAULT_PUBLIC_REPLY, { username: "@emma.b" }), "@emma.b Just sent you the details");
-  assert.equal(fillPlaceholders(DEFAULT_DM, { product: "Ruby Handtied", price: "80" }), "Hi! The Ruby Handtied is from £80. Which date do you need it for?");
+  assert.equal(fillPlaceholders(DEFAULT_DM, { product: "Ruby Handtied", price: "80" }), "Hi! The Ruby Handtied is from £80, with bigger sizes up to £100. Choose your size, date and delivery below.");
+});
+
+await test("a DM with a link is sent with a button that opens it; its echo is Stem Chat's", async () => {
+  const { shop, posts, store, client } = shopWithInstagram();
+  const postId = livePost(posts, { link: DEFAULT_LINK, buttonLabel: "Choose your size" });
+  const match = await handleComment({ shop, post: posts.getPost(postId), comment: comment("ruby"), now: () => NOW });
+  assert.equal(match.dmState, "sent");
+  const [sent] = client.named("privateReply");
+  assert.deepEqual(sent[4], {
+    attachment: { type: "template", payload: { template_type: "button", text: "Hi! The Ruby Handtied is from £80, with bigger sizes up to £100. Choose your size, date and delivery below.", buttons: [{ type: "web_url", url: DEFAULT_LINK, title: "Choose your size" }] } },
+  });
+  const customer = "ig-6100000000000001";
+  const [message] = store.conversationMessages(customer, 10);
+  assert.ok(String(message.body).endsWith(`delivery below.\n\n[Choose your size] ${DEFAULT_LINK}`), "the inbox shows the button and its link");
+  assert.ok(claimEcho(IG_ACCOUNT, customer, null), "an echo without text (the webhook's) is Stem Chat's");
+  assert.ok(!claimEcho(IG_ACCOUNT, customer, null), "only once");
+});
+
+await test("if Instagram refuses the button, the DM goes as text with the link; not when Instagram is busy or the person can't be messaged", async () => {
+  const refuseButtons = (igId, token, commentId, message) => (typeof message === "string" ? ok({ message_id: "m_text" }) : no("Invalid parameter", 100));
+  const { shop, posts, store, client } = shopWithInstagram({ client: fakeClient({ privateReply: refuseButtons }) });
+  const postId = livePost(posts, { link: DEFAULT_LINK, buttonLabel: "Choose your size" });
+  const match = await handleComment({ shop, post: posts.getPost(postId), comment: comment("ruby"), now: () => NOW });
+  assert.deepEqual([match.dmState, match.dmId, match.dmError], ["sent", "m_text", null]);
+  const text = `Hi! The Ruby Handtied is from £80, with bigger sizes up to £100. Choose your size, date and delivery below.\n\n${DEFAULT_LINK}`;
+  assert.deepEqual(client.named("privateReply").map((c) => typeof c[4]), ["object", "string"]);
+  assert.equal(client.named("privateReply")[1][4], text);
+  assert.ok(claimEcho(IG_ACCOUNT, "ig-6100000000000001", text), "the text's echo is Stem Chat's");
+
+  for (const [answer, state] of [[no("An unexpected error has occurred", 2), "pending"], [no("This person isn't available right now", 551), "failed"]]) {
+    const other = shopWithInstagram({ client: fakeClient({ privateReply: answer }) });
+    const id = livePost(other.posts, { link: DEFAULT_LINK, buttonLabel: "Choose your size" });
+    const m = await handleComment({ shop: other.shop, post: other.posts.getPost(id), comment: comment("ruby"), now: () => NOW });
+    assert.equal(m.dmState, state);
+    assert.equal(other.client.named("privateReply").length, 1, "no plain-text try");
+  }
 });
 
 await test("a matching comment gets the public reply and one DM; the DM is in the inbox and the chat is the florist's", async () => {
@@ -132,13 +180,13 @@ await test("a matching comment gets the public reply and one DM; the DM is in th
   const match = await handleComment({ shop, post: posts.getPost(postId), comment: comment("Ruby 😍"), now: () => NOW });
   assert.deepEqual([match.replyState, match.dmState, match.nextTryAt], ["sent", "sent", null]);
   assert.deepEqual(client.named("replyToComment")[0].slice(1), [match.commentId, "IG-token", "@emma.b Just sent you the details"]);
-  assert.deepEqual(client.named("privateReply")[0].slice(1), [IG_ACCOUNT, "IG-token", match.commentId, "Hi! The Ruby Handtied is from £80. Which date do you need it for?"]);
+  assert.deepEqual(client.named("privateReply")[0].slice(1), [IG_ACCOUNT, "IG-token", match.commentId, "Hi! The Ruby Handtied is from £80, with bigger sizes up to £100. Choose your size, date and delivery below."]);
 
   const customer = "ig-6100000000000001";
   assert.equal(store.customerProfile(customer).username, "emma.b");
   assert.equal(store.customerProfile(customer).channel, "instagram");
   assert.match(store.getState(customer).handover_reason, /^post:\d+$/);
-  assert.ok(claimEcho(IG_ACCOUNT, customer, "Hi! The Ruby Handtied is from £80. Which date do you need it for?"), "its echo isn't taken for the florist");
+  assert.ok(claimEcho(IG_ACCOUNT, customer, "Hi! The Ruby Handtied is from £80, with bigger sizes up to £100. Choose your size, date and delivery below."), "its echo isn't taken for the florist");
   assert.deepEqual(posts.totals()[postId], { matched: 1, replies: 1, dms: 1, failed: 0 });
   const waiting = conversationDetail(store, customer, { now: NOW });
   assert.deepEqual([waiting.window.open, waiting.window.neverMessaged], [false, true], "the inbox says they haven't replied yet");
@@ -238,6 +286,53 @@ await test("checking posts' comments finds matches in comments and replies, once
 
   posts.updatePost(postId, { paused: true });
   assert.deepEqual(await pollComments({ database, shopFor, now: () => NOW }), { checked: 0, matched: 0 }, "paused posts aren't checked");
+});
+
+await test("checking comments within Meta's limits: fast for a new post, less for older ones, a safety net with working webhooks, fast again if they miss one, never while paused", async () => {
+  const comments = [];
+  const client = fakeClient({ comments: () => ok({ data: comments }) });
+  const { database, shopFor, posts, store } = shopWithInstagram({ client });
+  const fresh = livePost(posts);
+  livePost(posts, { igMediaId: "18000000000000002", keyword: "PEONY", publishedAt: new Date(NOW.getTime() - 3 * DAY), at: new Date(NOW.getTime() - 3 * DAY) });
+  const state = createCommentPollState();
+  let t = NOW.getTime();
+  const usage = createUsageMonitor({ now: () => t });
+  const checksOf = (media) => client.named("comments").filter((c) => c[1] === media).length;
+  const tick = async (seconds) => {
+    for (let i = 0; i < seconds / 30; i++) {
+      t += 30 * 1000;
+      await pollComments({ database, shopFor, now: () => new Date(t), state, fast: 30 * 1000, usage });
+    }
+  };
+  const quiet = [console.log, console.warn];
+  console.log = console.warn = () => {};
+  try {
+    await tick(600);
+    assert.ok(checksOf(MEDIA) >= 19, `a new post: every 30 seconds (${checksOf(MEDIA)} in 10 minutes)`);
+    assert.ok(checksOf("18000000000000002") <= 2, `a 3-day-old post: every 5 minutes (${checksOf("18000000000000002")})`);
+
+    // Comments webhooks arrive for the account: every 10 minutes at most.
+    store.setKv(WEBHOOK_KEYS.comments.seen, new Date(t).toISOString());
+    const before = checksOf(MEDIA);
+    await tick(600);
+    assert.ok(checksOf(MEDIA) - before <= 1, `with webhooks: a safety net (${checksOf(MEDIA) - before} in 10 minutes)`);
+
+    // A keyword comment the webhooks never brought: answered, and checked often again.
+    comments.push(comment("ruby", { id: "missed-1", timestamp: new Date(t - 5 * 60 * 1000).toISOString() }));
+    await tick(600);
+    assert.ok(posts.matchesForPost(fresh).some((m) => m.commentId === "missed-1"), "the comment is answered");
+    assert.ok(store.getKv(WEBHOOK_KEYS.comments.missed), "noted as missed");
+    const missed = checksOf(MEDIA);
+    await tick(300);
+    assert.ok(checksOf(MEDIA) - missed >= 9, "every 30 seconds again");
+
+    usage.record(new Headers({ "x-app-usage": JSON.stringify({ call_count: 90 }) }));
+    const paused = client.named("comments").length;
+    await tick(600);
+    assert.equal(client.named("comments").length, paused, "paused: no checks");
+  } finally {
+    [console.log, console.warn] = quiet;
+  }
 });
 
 await test("photos: the JPEG's size is read from its header; Instagram's shapes, widths and 8 MB", () => {
@@ -347,7 +442,10 @@ await test("the Posts tab: in the nav, the list with totals, and asking to recon
 await test("a new post: refused with the typing kept, then scheduled or published now with its photo saved", async () => {
   const setup = shopWithInstagram();
   const h = harness(setup);
-  assert.match((await h.go("GET", "/admin/posts/new")).html, /New post[\s\S]*name="caption"[\s\S]*id="pv-dm"/);
+  const blank = (await h.go("GET", "/admin/posts/new")).html;
+  assert.match(blank, /New post[\s\S]*name="caption"[\s\S]*id="pv-dm"[\s\S]*id="pv-button"/);
+  assert.ok(blank.includes(`name="link" type="url" maxlength="1000" value="${DEFAULT_LINK.replace(/&/g, "&amp;")}"`), "a new post starts with the default link");
+  assert.match(blank, /name="buttonLabel"[^>]*value="Choose your size"/);
   const photo = `data:image/jpeg;base64,${fakeJpeg(1080, 1350).toString("base64")}`;
   const form = { photo, caption: "Our new Ruby Handtied. Comment RUBY!", keyword: "ruby", product: "Ruby Handtied", price: "£80", publicReply: DEFAULT_PUBLIC_REPLY, dmText: DEFAULT_DM, when: "now" };
 
@@ -363,8 +461,13 @@ await test("a new post: refused with the typing kept, then scheduled or publishe
   assert.equal(now.status, 303);
   const post = setup.posts.listPosts()[0];
   assert.deepEqual([post.state, post.keyword, post.price, post.scheduledAt], ["scheduled", "RUBY", "80", NOW.toISOString()]);
+  assert.deepEqual([post.link, post.buttonLabel], [null, null], "no link given: no button");
   assert.ok(fs.existsSync(path.join(h.dir, post.photoPath)));
   assert.equal(h.published(), 1);
+  const bad2 = await h.go("POST", "/admin/posts/new", { ...form, keyword: "LILY", link: "flowerscrawley.co.uk", buttonLabel: "Order" });
+  assert.match(bad2.html, /must be a web address/);
+  await h.go("POST", "/admin/posts/new", { ...form, keyword: "LILY", link: DEFAULT_LINK, buttonLabel: "Order" });
+  assert.deepEqual([setup.posts.postWithKeyword("LILY").link, setup.posts.postWithKeyword("LILY").buttonLabel], [DEFAULT_LINK, "Order"]);
 
   const taken = await h.go("POST", "/admin/posts/new", form);
   assert.match(taken.html, /&quot;RUBY&quot; is already the keyword on another post/);
@@ -395,6 +498,7 @@ await test("a keyword on a post published in the Instagram app; editing, pausing
 
   await h.go("POST", `/admin/posts/${post.id}`, { keyword: "PEONIES", product: "Peony bouquet", price: "70", publicReply: "@{username} Check your DMs", dmText: DEFAULT_DM });
   assert.deepEqual([setup.posts.getPost(post.id).keyword, setup.posts.getPost(post.id).price], ["PEONIES", "70"]);
+  assert.match((await h.go("GET", `/admin/posts/${post.id}`)).html, /name="link" type="url" maxlength="1000" value=""/, "a saved post without a link stays without one");
   await h.go("POST", `/admin/posts/${post.id}/pause`);
   assert.equal(setup.posts.getPost(post.id).paused, true);
   assert.equal(setup.posts.postWithKeyword("PEONIES"), null, "a paused post's keyword is free");

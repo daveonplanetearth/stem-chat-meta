@@ -6,6 +6,7 @@
 
 import { pathToFileURL } from "node:url";
 import { SUBSCRIBED_FIELDS, createInstagramClient } from "./instagram.js";
+import { createInstagramLoginClient } from "./instagram-login.js";
 import { openDatabase } from "./store.js";
 import { decryptToken, parseTokenKeys } from "./tokens.js";
 
@@ -21,9 +22,13 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
   const version = env.INSTAGRAM_GRAPH_VERSION || "v27.0";
   const keys = parseTokenKeys(env.TOKEN_KEYS ?? "");
   const token = decryptToken({ tokenEncrypted: connection.token_encrypted, keyId: connection.key_id }, keys, `instagram:${shopId}`);
-  const get = async (path, accessToken) => {
+  // With Instagram Login (INSTAGRAM_LOGIN=instagram) the token is used on graph.instagram.com, for /me.
+  const instagramLogin = String(env.INSTAGRAM_LOGIN ?? "").trim().toLowerCase() === "instagram";
+  const account = instagramLogin ? "me" : connection.ig_user_id;
+  say(`Connected with ${instagramLogin ? "Instagram Login" : "Unified Login"}`);
+  const get = async (path, accessToken, host = instagramLogin ? "graph.instagram.com" : "graph.facebook.com") => {
     try {
-      const response = await fetch(`https://graph.facebook.com/${version}${path}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+      const response = await fetch(`https://${host}/${version}${path}`, { headers: { Authorization: `Bearer ${accessToken}` } });
       return await response.json();
     } catch (err) {
       return { error: { message: `Couldn't reach Meta: ${err.message}` } };
@@ -32,13 +37,19 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
   const problem = (reply) => `${reply.error?.message ?? "no reply"}${reply.error?.code ? ` (code ${reply.error.code})` : ""}`;
 
   if (subscribe) {
-    const client = createInstagramClient({ appId: env.META_APP_ID, appSecret: env.APP_SECRET, configId: env.INSTAGRAM_CONFIG_ID, graphVersion: version, fetch });
+    const client = instagramLogin
+      ? createInstagramLoginClient({ appId: env.INSTAGRAM_APP_ID, appSecret: env.INSTAGRAM_APP_SECRET, graphVersion: version, fetch })
+      : createInstagramClient({ appId: env.META_APP_ID, appSecret: env.APP_SECRET, configId: env.INSTAGRAM_CONFIG_ID, graphVersion: version, fetch });
     const reply = await client.subscribe(connection.ig_user_id, token);
     say(reply.ok ? `Subscribed the account again: ${SUBSCRIBED_FIELDS.join(", ")}` : `Couldn't subscribe the account: ${reply.error}`);
   }
 
   // 0. What the stored token is allowed to do: its type, permissions, and which accounts each covers.
-  if (env.META_APP_ID && env.APP_SECRET) {
+  // Instagram Login's tokens can't be asked about: what Meta said when connecting is shown instead.
+  if (instagramLogin) {
+    say(`The token: Instagram Login, expires ${connection.token_expires_at ?? "never"}`);
+    say(`  Permissions granted when connecting: ${connection.permissions ?? "not known"}`);
+  } else if (env.META_APP_ID && env.APP_SECRET) {
     const debug = await get(`/debug_token?input_token=${encodeURIComponent(token)}`, `${env.META_APP_ID}|${env.APP_SECRET}`);
     const d = debug.data;
     if (debug.error || !d) {
@@ -58,7 +69,7 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
   }
 
   // 1. Which apps the Instagram account sends webhooks to, and for which fields.
-  const subscribed = await get(`/${connection.ig_user_id}/subscribed_apps`, token);
+  const subscribed = await get(`/${account}/subscribed_apps`, token);
   if (subscribed.error) {
     say(`The account's subscriptions: couldn't ask (${problem(subscribed)})`);
   } else {
@@ -73,7 +84,7 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
 
   // Whether Stem Chat's access can see the account's conversations (so a DM that never arrived as a
   // webhook still shows here if Meta has it).
-  const conversations = await get(`/${connection.ig_user_id}/conversations?platform=instagram&fields=updated_time,participants&limit=5`, token);
+  const conversations = await get(`/${account}/conversations?platform=instagram&fields=updated_time,participants&limit=5`, token);
   if (conversations.error) {
     say(`Recent conversations: couldn't ask (${problem(conversations)})`);
   } else {
@@ -98,7 +109,7 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
 
   // 2. Where the app sends Instagram webhooks, and which fields it asked for in the dashboard.
   if (env.META_APP_ID && env.APP_SECRET) {
-    const app = await get(`/${env.META_APP_ID}/subscriptions`, `${env.META_APP_ID}|${env.APP_SECRET}`);
+    const app = await get(`/${env.META_APP_ID}/subscriptions`, `${env.META_APP_ID}|${env.APP_SECRET}`, "graph.facebook.com");
     if (app.error) {
       say(`The app's webhook settings: couldn't ask (${problem(app)})`);
     } else {
@@ -106,7 +117,7 @@ export async function checkInstagram({ database, shopId, env, fetch = globalThis
       const instagram = objects.find((o) => o.object === "instagram");
       say(`The app's webhooks: ${objects.map((o) => o.object).join(", ") || "none set up"}`);
       if (!instagram) {
-        say("  No Instagram webhooks are set up on the app: Configure webhooks on the API setup with Unified login tab");
+        say(`  No Instagram webhooks are set up on the app: Configure webhooks on the API setup with ${instagramLogin ? "Instagram" : "Unified"} login tab`);
       } else {
         say(`  Instagram: ${instagram.callback_url}, ${instagram.active ? "active" : "NOT active"}`);
         say(`  Fields: ${(instagram.fields ?? []).map((f) => f.name ?? f).join(", ") || "none"}`);

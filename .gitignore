@@ -5,6 +5,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+!.env.lab.example
 
 # Local data: SQLite database and runtime copy of settings (see DB_PATH / SETTINGS_PATH)
 data/

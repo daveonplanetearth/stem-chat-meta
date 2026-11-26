@@ -7,14 +7,19 @@
 // "shop" below is one shop's context from shop-context.js: { shopId, store, getSettings,
 // instagramApi: { client, igUserId, username, token } or null }.
 
-import { expectEcho, instagramKey } from "./instagram.js";
+import { buttonMessage, expectEcho, instagramKey } from "./instagram.js";
+import { MISSED_AFTER, WEBHOOK_KEYS, commentPollEvery, isDue, webhooksTrusted } from "./meta-usage.js";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 
 export const DEFAULT_PUBLIC_REPLY = "@{username} Just sent you the details";
-export const DEFAULT_DM = "Hi! The {product} is from £{price}. Which date do you need it for?";
-export const LIMITS = { keyword: 20, caption: 2200, hashtags: 30, product: 60, price: 20, publicReply: 300, dm: 1000 };
+export const DEFAULT_DM = "Hi! The {product} is from £{price}, with bigger sizes up to £100. Choose your size, date and delivery below.";
+// The DM's button: a web page it opens, and its words. With no link, the DM is sent without a button.
+export const DEFAULT_LINK = "https://www.flowerscrawley.co.uk/design-20241094/the-ruby--handtied.htm?utm_source=instagram&utm_medium=stemchat&utm_campaign=ruby";
+export const DEFAULT_BUTTON_LABEL = "Choose your size";
+// dmWithButton and buttonLabel: Meta's limits for a button message.
+export const LIMITS = { keyword: 20, caption: 2200, hashtags: 30, product: 60, price: 20, publicReply: 300, dm: 1000, dmWithButton: 640, link: 1000, buttonLabel: 20 };
 export const PLACEHOLDERS = ["username", "product", "price"];
 // Meta allows a private reply only within 7 days of the comment; older comments are skipped.
 export const MAX_COMMENT_AGE = 7 * DAY;
@@ -81,6 +86,20 @@ export function checkPostFields(fields, { takenBy = () => null, withCaption = fa
     if (text.includes("{price}") && !price) problems.push(`The ${label} uses {price}: fill in the price.`);
   }
 
+  const link = String(fields.link ?? "").trim();
+  if (link) {
+    let url = null;
+    try {
+      url = new URL(link);
+    } catch {}
+    if (!url || !["http:", "https:"].includes(url.protocol) || !url.hostname.includes(".")) problems.push("The link must be a web address starting with https://");
+    else if (link.length > LIMITS.link) problems.push(`The link can be up to ${LIMITS.link} characters.`);
+    const label = String(fields.buttonLabel ?? "").trim();
+    if (!label) problems.push("Add the words for the button.");
+    else if (label.length > LIMITS.buttonLabel) problems.push(`The button's words can be up to ${LIMITS.buttonLabel} characters.`);
+    if (String(fields.dmText ?? "").trim().length > LIMITS.dmWithButton) problems.push(`With a button, the DM can be up to ${LIMITS.dmWithButton} characters.`);
+  }
+
   if (withCaption) {
     const caption = String(fields.caption ?? "");
     if (caption.length > LIMITS.caption) problems.push(`The caption can be up to ${LIMITS.caption} characters.`);
@@ -100,7 +119,8 @@ export function describePost(post) {
 // --- Meta's errors ---
 
 // Rate limits and Meta's own hiccups are worth trying again; most other errors aren't.
-const TEMPORARY_CODES = new Set([1, 2, 4, 17, 32, 341, 368, 613]);
+// 80002 and 80006: Meta's Instagram and messaging business limits.
+const TEMPORARY_CODES = new Set([1, 2, 4, 17, 32, 341, 368, 613, 80002, 80006]);
 export const isTemporary = (reply) => Boolean(reply.retryable || TEMPORARY_CODES.has(Number(reply.code)));
 
 // What went wrong, in words for the florist, with Meta's own words kept for David.
@@ -166,12 +186,30 @@ export async function sendMatch({ shop, post, match, now = () => new Date() }) {
   if (match.dmState === "pending") {
     const text = fillPlaceholders(post.dmText, values);
     const customer = match.commenterId ? instagramKey(match.commenterId) : null;
-    if (api && customer) expectEcho(api.igUserId, customer, text);
-    const sent = api ? await api.client.privateReply(api.igUserId, api.token, match.commentId, text) : { ok: false, error: "not_connected" };
+    const send = async (message, echo) => {
+      if (!api) return { ok: false, error: "not_connected" };
+      if (customer) expectEcho(api.igUserId, customer, echo);
+      return api.client.privateReply(api.igUserId, api.token, match.commentId, message);
+    };
+    let sent;
+    let body = text; // what the inbox shows
+    if (post.link) {
+      const label = post.buttonLabel || DEFAULT_BUTTON_LABEL;
+      sent = await send(buttonMessage(text, label, post.link), [text, null]);
+      body = `${text}\n\n[${label}] ${post.link}`;
+      // Meta refusing the button itself: the same DM as plain text with the link in it, so the customer still gets it.
+      if (!sent.ok && api && buttonRefused(sent)) {
+        console.warn(`Comment keyword DM: Instagram refused the button (${sent.error}), sending the link in the text instead`);
+        body = `${text}\n\n${post.link}`;
+        sent = await send(body, body);
+      }
+    } else {
+      sent = await send(text, text);
+    }
     Object.assign(changes, outcome("dm", match.dmAttempts, sent, api));
     if (sent.ok) {
       changes.dmId = sent.data?.message_id ?? null;
-      if (customer) recordDm(shop, { post, match, customer, text, id: changes.dmId, at: now() });
+      if (customer) recordDm(shop, { post, match, customer, text: body, id: changes.dmId, at: now() });
     }
   }
 
@@ -183,6 +221,18 @@ export async function sendMatch({ shop, post, match, now = () => new Date() }) {
   changes.nextTryAt = waits.length ? new Date(at + Math.min(...waits)) : null;
   posts.updateMatch(match.id, changes);
   return posts.getMatch(match.id);
+}
+
+// Whether a failed button DM is worth sending again as plain text: not when Instagram was busy (it's
+// tried again later, with the button), nor when the problem is the person, the comment or the account,
+// which plain text wouldn't fix.
+function buttonRefused(reply) {
+  const code = Number(reply.code);
+  if (isTemporary(reply) || reply.error === "not_connected") return false;
+  if (/disabled access to Instagram Direct/i.test(reply.error ?? "")) return false;
+  if (code === 190 || code === 10 || (code >= 200 && code < 300) || code === 551 || code === 10903) return false;
+  if (code === 100 && Number(reply.subcode) === 33) return false;
+  return true;
 }
 
 // The fields to save after one try at a send ("reply" or "dm").
@@ -225,15 +275,19 @@ export async function retryMatches({ database, shopFor, now = () => new Date() }
 
 // --- Checking posts' comments (alongside the comments webhook) ---
 
-// Posts published or given a keyword in the last 14 days are checked every time; older ones every 10 minutes.
-const RECENT = 14 * DAY;
-const OLDER_EVERY = 10 * MINUTE;
-const lastChecked = new Map();
+// How often each post is checked (meta-usage.js, with a state from createCommentPollState): every
+// COMMENT_POLL_SECONDS for 2 days after it's published or given its keyword, then every 5 minutes, and
+// every 30 minutes after a week; at most every 10 minutes once Meta's comments webhooks are seen arriving
+// for the account (back to the usual for a day if a check finds a keyword comment they missed). Checks
+// slow down or stop when Meta's usage is high.
+export const createCommentPollState = () => ({ seen: new Map(), last: new Map() });
 
 // Comments and their replies, as one list.
 export const flattenComments = (comments = []) => comments.flatMap((c) => [c, ...(c.replies?.data ?? [])]);
 
-export async function pollComments({ database, shopFor, now = () => new Date() }) {
+// state (createCommentPollState): checks each post only when due; without it, every post every time.
+// fast: COMMENT_POLL_SECONDS in milliseconds. usage: createUsageMonitor.
+export async function pollComments({ database, shopFor, now = () => new Date(), state = null, fast = 30 * 1000, usage = null }) {
   let checked = 0;
   let matched = 0;
   for (const post of database.posts.watchedPosts()) {
@@ -241,20 +295,34 @@ export async function pollComments({ database, shopFor, now = () => new Date() }
     const api = shop.instagramApi;
     if (!api) continue;
     const at = now().getTime();
-    const since = new Date(post.publishedAt ?? post.createdAt).getTime();
-    const keyed = new Date(post.createdAt).getTime();
-    const recent = at - Math.max(since, keyed) < RECENT;
-    if (!recent && at - (lastChecked.get(post.id) ?? 0) < OLDER_EVERY) continue;
-    lastChecked.set(post.id, at);
+    const keysFor = WEBHOOK_KEYS.comments;
+    const webhooks = { lastWebhookAt: shop.store.getKv(keysFor.seen), missedAt: shop.store.getKv(keysFor.missed), now: at };
+    if (state) {
+      if (usage?.level() === "paused") break;
+      const since = Math.max(new Date(post.publishedAt ?? post.createdAt).getTime(), new Date(post.createdAt).getTime());
+      const every = commentPollEvery({ fast, since, ...webhooks }) * (usage?.factor(api.igUserId) ?? 1);
+      if (!state.seen.has(post.id)) state.seen.set(post.id, at);
+      if (!isDue({ id: post.id, last: state.last.get(post.id) ?? null, seen: state.seen.get(post.id), every, now: at })) continue;
+      state.last.set(post.id, at);
+    }
     checked++;
     const reply = await api.client.comments(post.igMediaId, api.token);
     if (!reply.ok) {
       console.warn(`Couldn't check comments on post ${post.id} (shop ${post.shopId}): ${reply.error}`);
+      usage?.throttled(reply, api.igUserId);
       continue;
     }
+    const trusted = webhooksTrusted(webhooks);
+    let missed = 0;
     for (const comment of flattenComments(reply.data?.data)) {
       if (!commentMatches(comment.text, post.keyword) || database.posts.matchForComment(comment.id)) continue;
+      const commentedAt = comment.timestamp ? new Date(String(comment.timestamp).replace(/\+0000$/, "Z")).getTime() : at;
+      if (trusted && at - commentedAt > MISSED_AFTER) missed++;
       if (await handleComment({ shop, post, comment, now })) matched++;
+    }
+    if (missed) {
+      shop.store.setKv(keysFor.missed, new Date(at).toISOString());
+      console.warn(`Comment keywords: ${missed} comment${missed === 1 ? "" : "s"} on post ${post.id} came by checking, not webhook; checking often again for a day`);
     }
   }
   return { checked, matched };

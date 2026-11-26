@@ -2,7 +2,8 @@
 // - createInstagramClient: the login link (a Facebook Login for Business configuration, like WhatsApp's
 //   Embedded Signup), swapping the code for the client's token, finding their Instagram account,
 //   webhook subscription, customer profiles and sending. All on graph.facebook.com with the same Meta
-//   app ID and secret as WhatsApp. fetch is replaceable in tests.
+//   app ID and secret as WhatsApp. fetch is replaceable in tests. INSTAGRAM_LOGIN=instagram uses
+//   Instagram Login instead (instagram-login.js), with the same calls on graph.instagram.com.
 // - toInstagramMessages / readInstagramEvent: turn the conversation's messages (conversation.js) into
 //   Instagram's, and Instagram's webhook events into the WhatsApp-shaped messages the conversation reads.
 // - createInstagramSender: sends one shop's replies, keeping to Instagram's reply windows.
@@ -24,21 +25,14 @@ export const igsidOf = (key) => String(key).slice(3);
 
 // --- Meta's API ---
 
-// appId and appSecret: the Meta app's (META_APP_ID, APP_SECRET), as for WhatsApp. configId: the
-// configuration made under Use cases > Manage messaging & content on Instagram > API setup with
-// Unified login (INSTAGRAM_CONFIG_ID). Its permissions: instagram_basic and instagram_manage_messages,
-// and for comment keywords instagram_content_publish and instagram_manage_comments.
-export function createInstagramClient({ appId, appSecret, configId, graphVersion = "v27.0", fetch = globalThis.fetch }) {
-  async function call(url, init = {}) {
-    let response;
-    try {
-      response = await fetch(url, init);
-    } catch (err) {
-      return { ok: false, data: null, error: `Couldn't reach Meta: ${err.cause?.code ?? err.message}`, retryable: true };
-    }
+// Calls Meta and reads its answer: { ok, data, error, code, subcode, requestId, retryable }.
+// onResponse(headers, reply): after every answer from Meta, for its usage headers (meta-usage.js).
+export function createMetaCaller({ fetch = globalThis.fetch, onResponse = null } = {}) {
+  async function readReply(response) {
     const data = await response.json().catch(() => ({}));
     if (response.ok && !data.error) return { ok: true, data, error: null };
-    const e = data.error ?? {};
+    // Graph API errors are { error: { message, code } }; Instagram's login ones { error_type, code, error_message }.
+    const e = data.error && typeof data.error === "object" ? data.error : { message: data.error_message ?? (typeof data.error === "string" ? data.error : undefined), code: data.code ?? null };
     const code = e.code ?? null;
     return {
       ok: false,
@@ -50,6 +44,95 @@ export function createInstagramClient({ appId, appSecret, configId, graphVersion
       retryable: response.status >= 500 || e.is_transient === true,
     };
   }
+  return async function call(url, init = {}) {
+    let response;
+    try {
+      response = await fetch(url, init);
+    } catch (err) {
+      return { ok: false, data: null, error: `Couldn't reach Meta: ${err.cause?.code ?? err.message}`, retryable: true };
+    }
+    const reply = await readReply(response);
+    try {
+      onResponse?.(response.headers, reply);
+    } catch (err) {
+      console.error("Reading Meta's usage failed:", err);
+    }
+    return reply;
+  };
+}
+
+// Subscribing to Stem Chat's webhook fields with to(fields). A token without the comments permission
+// (connected before comment keywords) can't have "comments", so it's subscribed to the rest.
+export async function subscribeFields(to) {
+  const reply = await to(SUBSCRIBED_FIELDS);
+  if (reply.ok || !/instagram_(business_)?manage_comments/.test(reply.error ?? "")) return reply;
+  const messagesOnly = await to(SUBSCRIBED_FIELDS.filter((f) => f !== "comments"));
+  return messagesOnly.ok ? { ...messagesOnly, withoutComments: true } : messagesOnly;
+}
+
+// The calls that are the same with either login: graph(path, token, init) is graph.facebook.com
+// (Unified Login, here) or graph.instagram.com (Instagram Login, instagram-login.js).
+export function instagramCalls(graph) {
+  const post = (path, token, body) =>
+    graph(path, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return {
+    // An Instagram account's name and picture.
+    account: (igId, token) => graph(`/${encodeURIComponent(igId)}?fields=username,name,profile_picture_url`, token),
+
+    // A customer's name and handle (only for people who have messaged the account).
+    profile: (igsid, token) => graph(`/${encodeURIComponent(igsid)}?fields=name,username`, token),
+
+    // The account's conversations, most recently updated first: [{ id, updated_time }].
+    conversations: (igId, token) =>
+      graph(`/${encodeURIComponent(igId)}/conversations?platform=instagram&fields=id,updated_time&limit=10`, token),
+
+    // A conversation's latest messages, newest first: [{ id, created_time, from, to, message, attachments }].
+    conversationMessages: (conversationId, token) =>
+      graph(`/${encodeURIComponent(conversationId)}?fields=messages.limit(20){id,created_time,from,to,message,attachments}`, token),
+
+    // --- Comment keywords: posts and their comments ---
+
+    // The account's most recent posts, newest first.
+    recentMedia: (igId, token, limit = 25) =>
+      graph(`/${encodeURIComponent(igId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp&limit=${limit}`, token),
+
+    // One post.
+    media: (mediaId, token) =>
+      graph(`/${encodeURIComponent(mediaId)}?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp`, token),
+
+    // A post's comments, newest first, with their replies: [{ id, text, timestamp, from: { id, username }, replies }].
+    comments: (mediaId, token) =>
+      graph(
+        `/${encodeURIComponent(mediaId)}/comments?fields=id,text,timestamp,username,from,replies{id,text,timestamp,username,from}&limit=50`,
+        token
+      ),
+
+    // A public reply under a comment. Returns { id }.
+    replyToComment: (commentId, token, message) => post(`/${encodeURIComponent(commentId)}/replies`, token, { message }),
+
+    // A private reply: a DM to the person who wrote the comment (one per comment, within 7 days).
+    // message: its text, or a message object (e.g. from buttonMessage).
+    privateReply: (igId, token, commentId, message) =>
+      post(`/${encodeURIComponent(igId)}/messages`, token, { recipient: { comment_id: commentId }, message: typeof message === "string" ? { text: message } : message }),
+
+    // Publishing a photo: a container from a public JPEG URL, its status, then publishing it.
+    createMedia: (igId, token, { imageUrl, caption }) => post(`/${encodeURIComponent(igId)}/media`, token, { image_url: imageUrl, caption }),
+    containerStatus: (containerId, token) => graph(`/${encodeURIComponent(containerId)}?fields=status_code,status`, token),
+    publishMedia: (igId, token, creationId) => post(`/${encodeURIComponent(igId)}/media_publish`, token, { creation_id: creationId }),
+    // How many posts the account has published through the API in the last 24 hours, and its limit.
+    publishingLimit: (igId, token) => graph(`/${encodeURIComponent(igId)}/content_publishing_limit?fields=quota_usage,config`, token),
+
+    send: (igId, token, body) => post(`/${encodeURIComponent(igId)}/messages`, token, body),
+  };
+}
+
+// appId and appSecret: the Meta app's (META_APP_ID, APP_SECRET), as for WhatsApp. configId: the
+// configuration made under Use cases > Manage messaging & content on Instagram > API setup with
+// Unified login (INSTAGRAM_CONFIG_ID). Its permissions: instagram_basic and instagram_manage_messages,
+// and for comment keywords instagram_content_publish and instagram_manage_comments.
+// onResponse(headers, reply): after every answer from Meta, for its usage headers (meta-usage.js).
+export function createInstagramClient({ appId, appSecret, configId, graphVersion = "v27.0", fetch = globalThis.fetch, onResponse = null }) {
+  const call = createMetaCaller({ fetch, onResponse });
   const graph = (path, token, init = {}) =>
     call(`https://graph.facebook.com/${graphVersion}${path}`, {
       ...init,
@@ -57,7 +140,9 @@ export function createInstagramClient({ appId, appSecret, configId, graphVersion
     });
 
   return {
+    login: "unified",
     configured: Boolean(appId && appSecret && configId),
+    ...instagramCalls(graph),
 
     // Where the Connect Instagram button sends the owner: Meta's login, where they log in with
     // Instagram or Facebook, choose their business portfolio and Instagram account, and approve.
@@ -80,93 +165,16 @@ export function createInstagramClient({ appId, appSecret, configId, graphVersion
     // The Instagram accounts the client shared: [{ id, username }].
     accounts: (token) => graph("/me/assigned_instagram_accounts?fields=id,username", token),
 
-    // An Instagram account's name and picture.
-    account: (igId, token) => graph(`/${encodeURIComponent(igId)}?fields=username,name,profile_picture_url`, token),
-
-    // Subscribes the account to Stem Chat's webhook fields. A token without instagram_manage_comments
-    // (connected before comment keywords) can't have "comments", so it's subscribed to the rest.
-    async subscribe(igId, token) {
-      const to = (fields) => graph(`/${encodeURIComponent(igId)}/subscribed_apps?subscribed_fields=${fields.join(",")}`, token, { method: "POST" });
-      const reply = await to(SUBSCRIBED_FIELDS);
-      if (reply.ok || !/instagram_manage_comments/.test(reply.error ?? "")) return reply;
-      const messagesOnly = await to(SUBSCRIBED_FIELDS.filter((f) => f !== "comments"));
-      return messagesOnly.ok ? { ...messagesOnly, withoutComments: true } : messagesOnly;
-    },
+    // Subscribes the account to Stem Chat's webhook fields.
+    subscribe: (igId, token) =>
+      subscribeFields((fields) => graph(`/${encodeURIComponent(igId)}/subscribed_apps?subscribed_fields=${fields.join(",")}`, token, { method: "POST" })),
 
     unsubscribe: (igId, token) => graph(`/${encodeURIComponent(igId)}/subscribed_apps`, token, { method: "DELETE" }),
-
-    // A customer's name and handle (only for people who have messaged the account).
-    profile: (igsid, token) => graph(`/${encodeURIComponent(igsid)}?fields=name,username`, token),
-
-    // The account's conversations, most recently updated first: [{ id, updated_time }].
-    conversations: (igId, token) =>
-      graph(`/${encodeURIComponent(igId)}/conversations?platform=instagram&fields=id,updated_time&limit=10`, token),
-
-    // A conversation's latest messages, newest first: [{ id, created_time, from, to, message, attachments }].
-    conversationMessages: (conversationId, token) =>
-      graph(`/${encodeURIComponent(conversationId)}?fields=messages.limit(20){id,created_time,from,to,message,attachments}`, token),
 
     // What a token was granted: { scopes: [...] }, asked with the app's own token.
     permissions: (token) =>
       call(`https://graph.facebook.com/${graphVersion}/debug_token?input_token=${encodeURIComponent(token)}`, {
         headers: { Authorization: `Bearer ${appId}|${appSecret}` },
-      }),
-
-    // --- Comment keywords: posts and their comments ---
-
-    // The account's most recent posts, newest first.
-    recentMedia: (igId, token, limit = 25) =>
-      graph(`/${encodeURIComponent(igId)}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp&limit=${limit}`, token),
-
-    // One post.
-    media: (mediaId, token) =>
-      graph(`/${encodeURIComponent(mediaId)}?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp`, token),
-
-    // A post's comments, newest first, with their replies: [{ id, text, timestamp, from: { id, username }, replies }].
-    comments: (mediaId, token) =>
-      graph(
-        `/${encodeURIComponent(mediaId)}/comments?fields=id,text,timestamp,username,from,replies{id,text,timestamp,username,from}&limit=50`,
-        token
-      ),
-
-    // A public reply under a comment. Returns { id }.
-    replyToComment: (commentId, token, message) =>
-      graph(`/${encodeURIComponent(commentId)}/replies`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message }),
-      }),
-
-    // A private reply: a DM to the person who wrote the comment (one per comment, within 7 days).
-    privateReply: (igId, token, commentId, text) =>
-      graph(`/${encodeURIComponent(igId)}/messages`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ recipient: { comment_id: commentId }, message: { text } }),
-      }),
-
-    // Publishing a photo: a container from a public JPEG URL, its status, then publishing it.
-    createMedia: (igId, token, { imageUrl, caption }) =>
-      graph(`/${encodeURIComponent(igId)}/media`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_url: imageUrl, caption }),
-      }),
-    containerStatus: (containerId, token) => graph(`/${encodeURIComponent(containerId)}?fields=status_code,status`, token),
-    publishMedia: (igId, token, creationId) =>
-      graph(`/${encodeURIComponent(igId)}/media_publish`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ creation_id: creationId }),
-      }),
-    // How many posts the account has published through the API in the last 24 hours, and its limit.
-    publishingLimit: (igId, token) => graph(`/${encodeURIComponent(igId)}/content_publishing_limit?fields=quota_usage,config`, token),
-
-    send: (igId, token, body) =>
-      graph(`/${encodeURIComponent(igId)}/messages`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
       }),
   };
 }
@@ -355,6 +363,12 @@ function readEvent(event) {
   };
 }
 
+// A message with text and one button that opens a web page in Instagram's browser (Meta's button
+// template). The text can be up to 640 characters and the label up to 20.
+export const buttonMessage = (text, label, url) => ({
+  attachment: { type: "template", payload: { template_type: "button", text, buttons: [{ type: "web_url", url, title: label }] } },
+});
+
 // --- Telling our own messages' echoes from replies typed in the Instagram app ---
 
 // Instagram echoes every message the account sends, including Stem Chat's, sometimes before the send
@@ -364,17 +378,19 @@ const pendingEchoes = new Map();
 // Long enough for the fallback that fetches messages (instagram-poll.js) to see our own messages too.
 const ECHO_WAIT = 10 * 60 * 1000;
 
+// text: what the echo will say, or a list of what it may say (a button message's echo may come with its
+// text or with none, depending on whether Meta sends it as a webhook or the fallback fetches it).
 export function expectEcho(igUserId, to, text, now = Date.now()) {
   const key = `${igUserId}:${to}`;
   const list = (pendingEchoes.get(key) ?? []).filter((p) => now - p.at < ECHO_WAIT);
-  list.push({ text: text ?? null, at: now });
+  list.push({ texts: (Array.isArray(text) ? text : [text]).map((t) => t ?? null), at: now });
   pendingEchoes.set(key, list);
 }
 
 export function claimEcho(igUserId, to, text, now = Date.now()) {
   const key = `${igUserId}:${to}`;
   const list = (pendingEchoes.get(key) ?? []).filter((p) => now - p.at < ECHO_WAIT);
-  const i = list.findIndex((p) => p.text === (text ?? null));
+  const i = list.findIndex((p) => p.texts.includes(text ?? null));
   if (i >= 0) list.splice(i, 1);
   if (list.length) pendingEchoes.set(key, list);
   else pendingEchoes.delete(key);

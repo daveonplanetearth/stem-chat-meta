@@ -38,6 +38,47 @@ export const INSTAGRAM_OUTCOMES = {
   owners_only: { ok: false, text: "Only the shop's owner can connect Instagram." },
 };
 
+// --- Can Stem Chat see the account's DMs? ---
+
+// Under the wrong business portfolio, Meta lets the token send, but lists no conversations, so no DMs
+// ever reach Stem Chat (the Instagram PRD's open question 12). Checked straight after connecting and on
+// start-up; the fallback that fetches messages (instagram-poll.js) clears it once it sees conversations.
+// Saved in the shop's kv as { kind, at }, kind "no_conversations" or "access_off" (the owner has turned
+// off "Allow access to messages" in the Instagram app). The Channels card shows it.
+export const MESSAGES_PROBLEM_KEY = "instagram_messages_problem";
+export const ACCESS_OFF = /disabled access to Instagram Direct/i;
+
+export function messagesProblem(store) {
+  try {
+    return JSON.parse(store.getKv(MESSAGES_PROBLEM_KEY) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+export function setMessagesProblem(store, kind, at = new Date()) {
+  const current = messagesProblem(store);
+  if (!kind) {
+    if (current) store.setKv(MESSAGES_PROBLEM_KEY, null);
+    return;
+  }
+  if (current?.kind !== kind) store.setKv(MESSAGES_PROBLEM_KEY, JSON.stringify({ kind, at: at.toISOString() }));
+}
+
+// Asks Meta for the account's conversations. Returns the problem's kind, or null if Stem Chat can see
+// them (or Meta's answer doesn't say either way, e.g. it was busy: nothing is changed then).
+export async function checkMessagesVisible({ database, client, shopId, igUserId, token, now = () => new Date() }) {
+  if (!client.conversations) return null;
+  const store = database.forShop(shopId);
+  const reply = await client.conversations(igUserId, token).catch((err) => ({ ok: false, error: err.message }));
+  let kind = null;
+  if (reply.ok) kind = (reply.data?.data ?? []).length ? null : "no_conversations";
+  else if (ACCESS_OFF.test(reply.error ?? "")) kind = "access_off";
+  else return null;
+  setMessagesProblem(store, kind, now());
+  return kind;
+}
+
 // Meta's signed_request (deauthorize and data deletion): "<signature>.<payload>", both base64url,
 // signed with the Meta app secret. Returns the payload, or null if the signature is wrong.
 export function parseSignedRequest(signedRequest, appSecret) {
@@ -54,7 +95,8 @@ export function parseSignedRequest(signedRequest, appSecret) {
   }
 }
 
-// ctx: { database, keys, client (createInstagramClient), appSecret (the Meta app's), publicUrl,
+// ctx: { database, keys, client (createInstagramClient or createInstagramLoginClient), appSecret (the Meta
+// app's), instagramAppSecret (Instagram Login's, if used), publicUrl,
 // alert(kind, shopId, detail), onChanged(shopId), now() }. signedIn: { session, shopId, isOwner, superAdmin } for the routes that
 // need someone signed in, or null. Returns true if it handled the request.
 export async function handleInstagramConnect({ req, res, url, readBody, signedIn, ctx }) {
@@ -92,7 +134,8 @@ export async function handleInstagramConnect({ req, res, url, readBody, signedIn
   }
   if ((p === "/instagram/deauthorize" || p === "/instagram/data-deletion") && req.method === "POST") {
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));
-    const payload = parseSignedRequest(form.get("signed_request"), ctx.appSecret);
+    // Signed with the Meta app's secret, or with Instagram Login the Instagram app's.
+    const payload = [ctx.appSecret, ctx.instagramAppSecret].filter(Boolean).map((secret) => parseSignedRequest(form.get("signed_request"), secret)).find(Boolean);
     if (!payload?.user_id) return text(400, "Bad signed request");
     const connection = database.instagramForAccount(String(payload.user_id));
     if (p === "/instagram/deauthorize") {
@@ -204,9 +247,13 @@ export async function handleInstagramConnect({ req, res, url, readBody, signedIn
       database.audit({ shopId, action: "instagram_connected", detail: `@${info.username ?? igUserId}${clientBusinessId ? ` (business ${clientBusinessId})` : ""}`, at: now() });
       database.shopEvent(shopId, "instagram_connect_finished", now());
     });
-    await savePermissions(database, client, shopId, token);
+    // Instagram Login says what was granted in its answer; Unified Login's token is asked about.
+    if (Array.isArray(exchanged.data.permissions)) database.setInstagramPermissions(shopId, exchanged.data.permissions);
+    else await savePermissions(database, client, shopId, token);
+    const hidden = await checkMessagesVisible({ database, client, shopId, igUserId, token, now });
     ctx.onChanged?.(shopId);
     ctx.alert?.("instagram_connected", shopId, `@${info.username ?? igUserId} connected`);
+    if (hidden) ctx.alert?.("instagram_messages_hidden", shopId, `@${info.username ?? igUserId}: ${hidden === "access_off" ? "message access is off" : "Meta lists no conversations"} (business ${clientBusinessId ?? "unknown"})`);
     return back("connected");
   }
 
@@ -223,6 +270,7 @@ export async function handleInstagramConnect({ req, res, url, readBody, signedIn
       }
     }
     database.transaction(() => {
+      setMessagesProblem(database.forShop(shopId), null);
       database.disconnectInstagram(shopId, now());
       database.audit({ shopId, action: "instagram_disconnected", detail: signedIn.superAdmin ? "by the super-admin" : "by the owner", at: now() });
       database.shopEvent(shopId, "instagram_disconnected", now());
@@ -234,8 +282,8 @@ export async function handleInstagramConnect({ req, res, url, readBody, signedIn
   return text(405, "Method not allowed");
 }
 
-// Once a day: Unified Login tokens belong to the client's business portfolio and aren't refreshed.
-// If the configuration made them expire, warn David in the last week, and turn the channel red once
+// Once a day: Unified Login tokens belong to the client's business portfolio and aren't refreshed
+// (Instagram Login's are: refreshInstagramTokens). If a token expires, warn David in the last week, and turn the channel red once
 // one has expired, so the owner sees Reconnect Instagram.
 export function checkInstagramTokens({ database, alert = () => {}, onChanged = () => {}, now = () => new Date() }) {
   let expiring = 0;
@@ -255,6 +303,43 @@ export function checkInstagramTokens({ database, alert = () => {}, onChanged = (
     }
   }
   return { expiring, expired };
+}
+
+// Once a day, with Instagram Login (whose client can refreshToken): its long-lived tokens last 60 days,
+// so each is refreshed once it has less than REFRESH_WITHIN left (Meta only refreshes a token at least a
+// day old that hasn't expired). A failed refresh is logged; checkInstagramTokens warns David as it runs out.
+export const REFRESH_WITHIN = 30 * DAY;
+export async function refreshInstagramTokens({ database, keys, client, onChanged = () => {}, now = () => new Date() }) {
+  let refreshed = 0;
+  let failed = 0;
+  if (!keys || !client?.refreshToken) return { refreshed, failed };
+  for (const c of database.activeInstagrams()) {
+    if (c.health === "red" || !c.token_encrypted || !c.token_expires_at) continue;
+    const left = new Date(c.token_expires_at) - now();
+    if (left <= 0 || left > REFRESH_WITHIN) continue;
+    let reply;
+    try {
+      const token = decryptToken({ tokenEncrypted: c.token_encrypted, keyId: c.key_id }, keys, tokenContext(c.shop_id));
+      reply = await client.refreshToken(token);
+    } catch (err) {
+      reply = { ok: false, error: err.message };
+    }
+    if (!reply.ok || !reply.data?.access_token) {
+      failed++;
+      console.warn(`Instagram: couldn't refresh @${c.username ?? c.ig_user_id}'s token (shop ${c.shop_id}): ${reply.error ?? "no token returned"}`);
+      continue;
+    }
+    const seconds = Number(reply.data.expires_in);
+    database.setInstagramToken(c.shop_id, {
+      ...encryptToken(reply.data.access_token, keys, tokenContext(c.shop_id)),
+      expiresAt: seconds > 0 ? new Date(now().getTime() + seconds * 1000) : null,
+      at: now(),
+    });
+    onChanged(c.shop_id);
+    refreshed++;
+    console.log(`Instagram: refreshed @${c.username ?? c.ig_user_id}'s token (shop ${c.shop_id})`);
+  }
+  return { refreshed, failed };
 }
 
 // On start-up: subscribe every connected Instagram account to Stem Chat's message webhooks again, on the
@@ -278,6 +363,8 @@ export async function resubscribeInstagram({ database, keys, client, alert = () 
       try {
         const token = decryptToken({ tokenEncrypted: c.token_encrypted, keyId: c.key_id }, keys, tokenContext(c.shop_id));
         const granted = await savePermissions(database, client, c.shop_id, token);
+        const hidden = await checkMessagesVisible({ database, client, shopId: c.shop_id, igUserId: c.ig_user_id, token });
+        if (hidden) console.warn(`Instagram: Stem Chat can't see @${c.username ?? c.ig_user_id}'s DMs (shop ${c.shop_id}): ${hidden === "access_off" ? "message access is off in the Instagram app" : "Meta lists no conversations; reconnect under the right business portfolio"}`);
         const missing = granted ? POST_PERMISSIONS.filter((p) => !granted.includes(p)) : [];
         if (missing.length) console.warn(`Instagram: @${c.username ?? c.ig_user_id} (shop ${c.shop_id}) hasn't granted ${missing.join(", ")}: reconnect for comment keywords`);
         onChanged(c.shop_id);

@@ -22,7 +22,9 @@ import path from "node:path";
 import { POST_PERMISSIONS } from "./instagram.js";
 import { checkPhoto } from "./jpeg.js";
 import {
+  DEFAULT_BUTTON_LABEL,
   DEFAULT_DM,
+  DEFAULT_LINK,
   DEFAULT_PUBLIC_REPLY,
   LIMITS,
   SKIP_REASONS,
@@ -65,6 +67,7 @@ const STYLE = `
   .ig-post .cap { padding:8px 10px; font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .comment { font-size:14px; margin:6px 0; overflow-wrap:anywhere; }
   .comment.reply { margin-left:22px; }
+  .ig-button { background:var(--card); border-radius:10px; padding:8px 12px; margin:-2px 0 8px; box-shadow:var(--shadow); text-align:center; font-weight:600; font-size:14px; max-width:92%; overflow-wrap:anywhere; }
   .bubble { background:var(--card); border-radius:14px; padding:9px 12px; margin:8px 0; box-shadow:var(--shadow); white-space:pre-wrap; font-size:14px; max-width:92%; overflow-wrap:anywhere; }
   table.activity { width:100%; border-collapse:collapse; font-size:14px; }
   table.activity th, table.activity td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
@@ -118,6 +121,8 @@ export function fieldsFromForm(form) {
     price: text("price").replace(/^£\s*/, ""),
     publicReply: text("publicReply"),
     dmText: text("dmText"),
+    link: text("link"),
+    buttonLabel: text("buttonLabel"),
     caption: text("caption"),
     when: form.get("when") === "later" ? "later" : "now",
     at: String(form.get("at") ?? ""),
@@ -199,8 +204,11 @@ export function renderPostsList({ settings, posts, totals, blocked, notice = nul
   });
 }
 
-// The keyword, product, price, reply and DM: on every form.
+// The keyword, product, price, reply, DM and its button: on every form. A new post's form starts with
+// the default link; a saved post without one keeps it empty.
 function keywordFields(f) {
+  const link = "link" in f ? f.link ?? "" : DEFAULT_LINK;
+  const label = f.buttonLabel || DEFAULT_BUTTON_LABEL;
   return `<label for="keyword">Keyword people comment (one word)</label>
     <input id="keyword" name="keyword" type="text" maxlength="${LIMITS.keyword}" value="${esc(f.keyword ?? "")}" placeholder="e.g. RUBY" autocapitalize="characters" style="text-transform:uppercase" required>
     <p class="muted small" id="keyword-hint" hidden></p>
@@ -214,7 +222,12 @@ function keywordFields(f) {
     <textarea id="publicReply" name="publicReply" rows="2" maxlength="${LIMITS.publicReply}">${esc(f.publicReply ?? DEFAULT_PUBLIC_REPLY)}</textarea>
     <label for="dmText">DM, sent to them privately</label>
     <textarea id="dmText" name="dmText" rows="4" maxlength="${LIMITS.dm}">${esc(f.dmText ?? DEFAULT_DM)}</textarea>
-    <p class="muted small">{username} becomes their Instagram name, {product} and {price} what you typed above.</p>`;
+    <p class="muted small">{username} becomes their Instagram name, {product} and {price} what you typed above.</p>
+    <label for="buttonLabel">Button under the DM</label>
+    <input id="buttonLabel" name="buttonLabel" type="text" maxlength="${LIMITS.buttonLabel}" value="${esc(label)}" placeholder="e.g. Choose your size">
+    <label for="link">Web page the button opens</label>
+    <input id="link" name="link" type="url" maxlength="${LIMITS.link}" value="${esc(link)}" placeholder="https://" inputmode="url">
+    <p class="muted small">e.g. the product on your website. It opens in Instagram's browser. Leave it empty to send the DM without a button.</p>`;
 }
 
 function previewPanel({ imageUrl = null } = {}) {
@@ -227,6 +240,7 @@ function previewPanel({ imageUrl = null } = {}) {
     <div class="comment reply"><strong id="pv-shop"></strong> <span id="pv-reply"></span></div>
     <h3>Their DM</h3>
     <div class="bubble" id="pv-dm"></div>
+    <div class="ig-button" id="pv-button" hidden></div>
   </aside>`;
 }
 
@@ -426,6 +440,11 @@ function script(shopUsername, { photo = false, caption = null } = {}) {
     set("pv-shop", cfg.shop);
     set("pv-reply", fill(val("publicReply")));
     set("pv-dm", fill(val("dmText")));
+    var button = document.getElementById("pv-button");
+    if (button) {
+      button.hidden = !val("link").trim();
+      button.textContent = val("buttonLabel").trim() || "Button";
+    }
     var hint = document.getElementById("keyword-hint");
     if (hint) {
       var words = (caption.toUpperCase().match(/[\\p{L}\\p{N}]+/gu) || []);
@@ -568,7 +587,7 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
       return true;
     }
     const name = savePhoto(ctx.photoDir, photo);
-    const id = posts.createPost({ state: "scheduled", caption: f.caption, photoPath: name, keyword: f.keyword, product: f.product || null, price: f.price || null, publicReply: f.publicReply, dmText: f.dmText, scheduledAt, at: now() });
+    const id = posts.createPost({ state: "scheduled", caption: f.caption, photoPath: name, keyword: f.keyword, product: f.product || null, price: f.price || null, publicReply: f.publicReply, dmText: f.dmText, link: f.link || null, buttonLabel: f.buttonLabel || null, scheduledAt, at: now() });
     console.log(`Admin: post ${id} (${f.keyword}) ${f.when === "later" ? `scheduled for ${scheduledAt.toISOString()}` : "to publish now"}`);
     if (f.when === "now") ctx.publishSoon?.();
     redirect(`/admin/posts/${id}`);
@@ -618,6 +637,8 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
       price: f.price || null,
       publicReply: f.publicReply,
       dmText: f.dmText,
+      link: f.link || null,
+      buttonLabel: f.buttonLabel || null,
       publishedAt: media.timestamp ? new Date(String(media.timestamp).replace(/\+0000$/, "Z")) : null,
       at: now(),
     });
@@ -685,7 +706,7 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
       send(400, renderPost(view({ fields: { ...post, ...f }, errors })));
       return true;
     }
-    const changes = { keyword: f.keyword, product: f.product || null, price: f.price || null, publicReply: f.publicReply, dmText: f.dmText };
+    const changes = { keyword: f.keyword, product: f.product || null, price: f.price || null, publicReply: f.publicReply, dmText: f.dmText, link: f.link || null, buttonLabel: f.buttonLabel || null };
     if (scheduled) Object.assign(changes, { caption: f.caption, scheduledAt: scheduledAt < now() ? now() : scheduledAt });
     posts.updatePost(post.id, changes, now());
     console.log(`Admin: post ${post.id} edited`);

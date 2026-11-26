@@ -8,6 +8,7 @@ import { handleIncoming } from "./conversation.js";
 import { handleFloristMessage } from "./florist.js";
 import { accountUpdateWaba, applyContactSync, importHistory } from "./coexistence.js";
 import { recordAppEcho } from "./inbox.js";
+import { WEBHOOK_KEYS } from "./meta-usage.js";
 import { MESSAGING_FIELDS, claimEcho, igsidOf, instagramEvents, readInstagramEvent } from "./instagram.js";
 import { handleCommentWebhook } from "./keywords.js";
 
@@ -48,8 +49,10 @@ export async function handleWebhook({ req, res, url, readBody, ctx }) {
   if (req.method === "POST") {
     const rawBody = await readBody(req);
 
-    // WhatsApp's and Instagram's events are both signed with the Meta app's secret.
-    if (!isFromMeta(ctx.appSecret, req.headers["x-hub-signature-256"], rawBody)) {
+    // WhatsApp's and Instagram's events are signed with the Meta app's secret; with Instagram Login
+    // (instagram-login.js), Instagram's may be signed with the Instagram app's (ctx.instagramAppSecret).
+    const secrets = [ctx.appSecret, ctx.instagramAppSecret].filter(Boolean);
+    if (!secrets.some((secret) => isFromMeta(secret, req.headers["x-hub-signature-256"], rawBody))) {
       console.warn("Rejected a webhook with a bad signature");
       send(res, 401, "Bad signature");
       return true;
@@ -145,7 +148,13 @@ async function handleInstagram(body, ctx) {
       console.warn(`Ignored an Instagram event for an unknown account (${entry.id ?? "none"})`);
       continue;
     }
-    ctx.instagramSeen?.(String(entry.id));
+    // A real webhook (not instagram-poll.js's): checking for this shop can slow down (meta-usage.js).
+    if (ctx.instagramSeen) {
+      ctx.instagramSeen(String(entry.id));
+      const at = (ctx.now?.() ?? new Date()).toISOString();
+      if (instagramEvents(entry).length) shop.store.setKv(WEBHOOK_KEYS.messages.seen, at);
+      if ((entry.changes ?? []).some((c) => c.field === "comments")) shop.store.setKv(WEBHOOK_KEYS.comments.seen, at);
+    }
     const others = (entry.changes ?? []).map((c) => c.field).filter((f) => !MESSAGING_FIELDS.has(f) && f !== "comments");
     if (others.length) console.log(`Ignored Instagram ${others.join(", ")} for shop ${shop.shopId}`);
     // Comments on the shop's posts: answered if they contain a post's keyword (keywords.js).

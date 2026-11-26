@@ -24,8 +24,20 @@ const STYLE = `
 
 const when = (iso) => new Date(iso).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" });
 
-// The Instagram card. instagram: { configured, connection (instagram_connections row), outcome }.
-function instagramCard({ configured = false, connection = null, outcome = null } = {}, isOwner) {
+// Why Stem Chat can't see the account's DMs (instagram-connect.js's checkMessagesVisible).
+const MESSAGES_PROBLEMS = {
+  no_conversations: `<strong>${PRODUCT} can't see this account's messages yet.</strong> If people have messaged the shop on Instagram,
+    Meta has probably connected it under a different business portfolio. Press Reconnect Instagram and, on Meta's
+    "choose a business portfolio" screen, pick the one the shop's Instagram account belongs to. If nobody has ever messaged
+    the account, send it a message from another Instagram account to check. This warning goes by itself once ${PRODUCT} can see them.`,
+  access_off: `<strong>Instagram is blocking ${PRODUCT} from your messages.</strong> In the Instagram app: Settings and activity →
+    Messages and story replies → Message controls → Connected tools → turn on <strong>Allow access to messages</strong>.
+    This warning goes by itself once ${PRODUCT} can see them.`,
+};
+
+// The Instagram card. instagram: { configured, connection (instagram_connections row), outcome,
+// messagesProblem ({ kind, at } or null) }.
+function instagramCard({ configured = false, connection = null, outcome = null, messagesProblem = null } = {}, isOwner) {
   const said = INSTAGRAM_OUTCOMES[outcome];
   const notice = said ? `<div class="notice ${said.ok ? "ok" : "err"}" id="instagram-outcome">${esc(said.text)}</div>` : "";
   const connectButton = (label) =>
@@ -47,8 +59,10 @@ function instagramCard({ configured = false, connection = null, outcome = null }
       <p class="muted">Until then, Instagram messages aren't answered by ${PRODUCT}. Your inbox is kept.</p>
       ${connectButton("Reconnect Instagram")}`;
   } else if (connection) {
+    const problem = MESSAGES_PROBLEMS[messagesProblem?.kind];
     inner = `<h2>Connected <span class="pill on">Instagram</span></h2>
       ${account(connection)}
+      ${problem ? `<div class="notice err" id="instagram-messages-problem">${problem}</div>${messagesProblem.kind === "no_conversations" ? connectButton("Reconnect Instagram") : ""}` : ""}
       <p class="muted">Connected ${esc(when(connection.connected_at))}. Customers who message the shop on Instagram get instant replies, and appear in your inbox.</p>
       <p class="muted">Wedding and funeral enquiries: customers are asked a few quick questions in the chat.</p>
       <p class="muted">You can reply from the inbox for 7 days after a customer's last message, so a closed Sunday or bank holiday is fine.</p>

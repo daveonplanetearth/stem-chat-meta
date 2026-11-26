@@ -25,9 +25,11 @@ import { createFormsRetry, createShopSetup, formsProblem } from "./shop-setup.js
 import { setFeatures } from "./features.js";
 import { isOpenNow } from "./hours.js";
 import { createInstagramClient } from "./instagram.js";
-import { checkInstagramTokens, handleInstagramConnect, resubscribeInstagram } from "./instagram-connect.js";
-import { pollInstagram } from "./instagram-poll.js";
-import { pollComments, retryMatches } from "./keywords.js";
+import { checkInstagramTokens, handleInstagramConnect, messagesProblem, refreshInstagramTokens, resubscribeInstagram } from "./instagram-connect.js";
+import { createInstagramLoginClient } from "./instagram-login.js";
+import { createPollState, pollInstagram } from "./instagram-poll.js";
+import { createCommentPollState, pollComments, retryMatches } from "./keywords.js";
+import { createUsageMonitor } from "./meta-usage.js";
 import { deleteOldPhotos, publishDue, servePhoto } from "./publishing.js";
 import { runScheduledChecks } from "./scheduler.js";
 import { openShop } from "./shop-context.js";
@@ -59,6 +61,11 @@ const {
   TERMS_VERSION = "",
   NODE_ENV = "",
   INSTAGRAM_CONFIG_ID = "",
+  // How shops connect Instagram: "unified" (Unified Login, INSTAGRAM_CONFIG_ID) or "instagram"
+  // (Instagram Login, INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET: instagram-login.js).
+  INSTAGRAM_LOGIN = "unified",
+  INSTAGRAM_APP_ID = "",
+  INSTAGRAM_APP_SECRET = "",
   // Unified Login is newer than the version WhatsApp is pinned to, so Instagram has its own.
   INSTAGRAM_GRAPH_VERSION = "v27.0",
   // Until Meta's Instagram message webhooks are proven, new messages are also fetched this often (0: off).
@@ -120,8 +127,25 @@ try {
   process.exit(1);
 }
 
-// Instagram direct messages (Unified Login, with the same Meta app as WhatsApp), if its configuration is set.
-const instagramClient = createInstagramClient({ appId: META_APP_ID, appSecret: APP_SECRET, configId: INSTAGRAM_CONFIG_ID, graphVersion: INSTAGRAM_GRAPH_VERSION });
+// Instagram direct messages: Unified Login (the same Meta app as WhatsApp) or, with INSTAGRAM_LOGIN=instagram,
+// Instagram Login (instagram-login.js), if its settings are set.
+// Meta's rate limits (meta-usage.js): read from every Instagram response; the checks on Instagram slow
+// down or stop when usage is high, and David is told when it reaches 80%.
+const metaUsage = createUsageMonitor({
+  onHigh: (percent) => {
+    console.warn(`Alert for David: Meta app rate limit at ${percent}%; Instagram checks paused until it falls`);
+    database.audit({ action: "alert_meta_rate_limit", detail: `${percent}%` });
+  },
+});
+const useInstagramLogin = INSTAGRAM_LOGIN.trim().toLowerCase() === "instagram";
+const instagramClient = useInstagramLogin
+  ? createInstagramLoginClient({ appId: INSTAGRAM_APP_ID, appSecret: INSTAGRAM_APP_SECRET, graphVersion: INSTAGRAM_GRAPH_VERSION, onResponse: metaUsage.record })
+  : createInstagramClient({ appId: META_APP_ID, appSecret: APP_SECRET, configId: INSTAGRAM_CONFIG_ID, graphVersion: INSTAGRAM_GRAPH_VERSION, onResponse: metaUsage.record });
+// Instagram Login's webhooks and deauthorize requests may be signed with the Instagram app's secret.
+const instagramAppSecret = useInstagramLogin ? INSTAGRAM_APP_SECRET || null : null;
+console.log(
+  `Instagram: ${useInstagramLogin ? "Instagram Login" : "Unified Login"}${instagramClient.configured ? "" : ` (not set up: ${useInstagramLogin ? "INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET" : "INSTAGRAM_CONFIG_ID"} missing)`}`
+);
 
 // Each shop's store, settings, number, token and sender, built from the database when first needed.
 const config = {
@@ -240,12 +264,14 @@ const instagramContext = {
   keys,
   client: instagramClient,
   appSecret: APP_SECRET,
+  instagramAppSecret,
   publicUrl: PUBLIC_URL || null,
   alert: alertDavid,
   onChanged: (id) => shops.delete(id),
 };
-function checkTokens() {
+async function checkTokens() {
   try {
+    await refreshInstagramTokens(instagramContext);
     checkInstagramTokens(instagramContext);
   } catch (err) {
     console.error("Instagram token check failed:", err);
@@ -255,13 +281,15 @@ checkTokens();
 setInterval(checkTokens, DAY).unref();
 // Each connected Instagram account is subscribed to the message webhooks again on start-up.
 resubscribeInstagram(instagramContext).catch((err) => console.error("Instagram re-subscribe failed:", err));
-// The fallback for Instagram messages Meta doesn't send as webhooks (instagram-poll.js).
+// The fallback for Instagram messages Meta doesn't send as webhooks (instagram-poll.js). The timer
+// runs every INSTAGRAM_POLL_SECONDS; each shop is checked only when due (meta-usage.js).
 let polling = false;
+const dmPollState = createPollState();
 async function pollInstagramNow() {
   if (polling) return;
   polling = true;
   try {
-    const { handled } = await pollInstagram({ database, keys, client: instagramClient, ctx: webhookContext });
+    const { handled } = await pollInstagram({ database, keys, client: instagramClient, ctx: webhookContext, state: dmPollState, fast: Number(INSTAGRAM_POLL_SECONDS) * 1000, usage: metaUsage });
     if (handled) console.log(`Instagram: fetched ${handled} new message${handled === 1 ? "" : "s"}`);
   } catch (err) {
     console.error("Instagram poll failed:", err);
@@ -277,6 +305,7 @@ if (instagramClient.configured && Number(INSTAGRAM_POLL_SECONDS) > 0) {
 // posts with a keyword checked, every few seconds.
 const photoDir = path.join(path.dirname(path.resolve(DB_PATH)), "post-photos");
 let postsBusy = false;
+const commentPollState = createCommentPollState();
 async function runPosts({ comments = true } = {}) {
   if (postsBusy) return;
   postsBusy = true;
@@ -284,7 +313,7 @@ async function runPosts({ comments = true } = {}) {
     await publishDue({ database, shopFor: shop, publicUrl: PUBLIC_URL || null, alert: alertDavid });
     await retryMatches({ database, shopFor: shop });
     if (comments) {
-      const { matched } = await pollComments({ database, shopFor: shop });
+      const { matched } = await pollComments({ database, shopFor: shop, state: commentPollState, fast: (Number(COMMENT_POLL_SECONDS) || 30) * 1000, usage: metaUsage });
       if (matched) console.log(`Comment keywords: answered ${matched} new comment${matched === 1 ? "" : "s"}`);
     }
   } catch (err) {
@@ -324,7 +353,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, enabled: demo.isEnabled() }));
+    return res.end(JSON.stringify({ ok: true, enabled: demo.isEnabled(), metaUsage: metaUsage.snapshot() }));
   }
 
   if (req.method === "GET" && url.pathname === "/shop" && FEATURE_WHATSAPP !== "false") {
@@ -397,6 +426,7 @@ const server = http.createServer(async (req, res) => {
 const webhookContext = {
   verifyToken: VERIFY_TOKEN,
   appSecret: APP_SECRET,
+  instagramAppSecret,
   // Instagram events name the shop's Instagram account.
   instagramShopFor(igUserId) {
     const connection = database.instagramForAccount(igUserId);
@@ -470,6 +500,7 @@ function adminContextFor(id) {
           configured: Boolean(instagramClient.configured && keys && PUBLIC_URL),
           connection: database.activeInstagram(id),
           outcome: common.instagramOutcome ?? null,
+          messagesProblem: messagesProblem(s.store),
         },
       });
     },
