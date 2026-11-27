@@ -28,7 +28,7 @@ import { WEBHOOK_KEYS, createUsageMonitor } from "./meta-usage.js";
 import { openShop } from "./shop-context.js";
 import { openDatabase } from "./store.js";
 import { decryptToken, encryptToken, newTokenKey, parseTokenKeys } from "./tokens.js";
-import { handleEvent, handleWebhook } from "./webhook.js";
+import { describeInstagramEntry, handleEvent, handleWebhook } from "./webhook.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 const keys = parseTokenKeys(`k1:${newTokenKey()}`);
@@ -279,6 +279,20 @@ await test("Instagram's webhooks are checked with the Meta app's secret, like Wh
   assert.equal(await call("someone-else"), 401);
 });
 
+await test("every Instagram webhook is logged in a few words, without its text", () => {
+  const posts = { "media-1": { keyword: "RUBY", paused: false }, "media-3": { keyword: "SANTA", paused: true } };
+  const postFor = (id) => posts[id] ?? null;
+  const comment = (media, text) => ({ changes: [{ field: "comments", value: { media: { id: media }, text } }] });
+  assert.equal(describeInstagramEntry(comment("media-1", "Ruby please"), postFor), "comment on post media-1 (RUBY)");
+  assert.equal(describeInstagramEntry(comment("media-1", "Test"), postFor), "comment on post media-1 (no RUBY in it: ignored)");
+  assert.equal(describeInstagramEntry(comment("media-2", "Ruby"), postFor), "comment on post media-2 (not a keyword post: ignored)");
+  assert.equal(describeInstagramEntry(comment("media-3", "santa"), postFor), "comment on post media-3 (SANTA, but the post is paused)");
+  assert.equal(describeInstagramEntry({ messaging: [{ message: { mid: "m", text: "Hi" } }, { message: { mid: "e", is_echo: true } }, { read: { mid: "m" } }] }), "a customer's message, a message the shop sent, a read receipt");
+  assert.equal(describeInstagramEntry({ standby: [{}, {}] }), "2 standby events (another app controls these conversations)");
+  assert.equal(describeInstagramEntry({ changes: [{ field: "mentions", value: {} }] }), "mentions (not read)");
+  assert.equal(describeInstagramEntry({}), "nothing Stem Chat reads");
+});
+
 // --- Connecting ---
 
 function connectHarness({ client = fakeClient(), owner = true, superAdmin = false } = {}) {
@@ -474,7 +488,7 @@ await test("the Instagram client builds Meta's Unified Login requests on graph.f
   await client.accounts("SUAT");
   assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/me/assigned_instagram_accounts?fields=id,username");
   await client.subscribe("17841", "SUAT");
-  assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/subscribed_apps?subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral,comments");
+  assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/subscribed_apps?subscribed_fields=messages,comments");
   assert.equal(requests.at(-1).init.method, "POST");
   await client.send("17841", "SUAT", { recipient: { id: "1" }, message: { text: "hi" } });
   assert.equal(requests.at(-1).url, "https://graph.facebook.com/v24.0/17841/messages");
@@ -513,7 +527,7 @@ await test("npm run instagram-check says what the account and the app are subscr
   answers[`/${IG_ACCOUNT}/subscribed_apps`] = { data: [{ id: "42", name: "Stem Chat", subscribed_fields: ["messages", "messaging_seen"] }] };
   answers["/42/subscriptions"] = { data: [{ object: "instagram", callback_url: "https://x.ngrok/webhook", active: true, fields: [{ name: "messages" }] }] };
   const again = (await checkInstagram({ database, shopId, env, fetch, subscribe: true })).join("\n");
-  assert.match(again, /Subscribed the account again: messages, messaging_postbacks, messaging_seen, messaging_referral/);
+  assert.match(again, /Subscribed the account again: messages, comments/);
   assert.match(again, /Stem Chat \(this app\): messages, messaging_seen/);
   assert.match(again, /Instagram: https:\/\/x\.ngrok\/webhook, active\n  Fields: messages/);
   assert.deepEqual(await checkInstagram({ database, shopId: 99, env, fetch }), ["Shop 99 has no Instagram account connected."]);
@@ -529,7 +543,7 @@ await test("subscribing: a token without instagram_manage_comments is still subs
   const client = createInstagramClient({ appId: "1", appSecret: "s", configId: "c", fetch });
   const reply = await client.subscribe("17841", "t");
   assert.deepEqual([reply.ok, reply.withoutComments], [true, true]);
-  assert.match(urls[1], /subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral$/);
+  assert.match(urls[1], /subscribed_fields=messages$/);
 });
 
 await test("the fallback fetches new messages and handles them like webhooks: answered once, past chats left alone, our own echoes ignored", async () => {

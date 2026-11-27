@@ -3,3 +3,8 @@ data/
 node_modules/
 *.zip
 .git/
+.env.*
+!.env.example
+!.env.lab.example
+.claude/
+.fly/

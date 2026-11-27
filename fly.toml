@@ -1,5 +1,5 @@
 # Fly.io settings. Change `app` to your own unique name before running `fly launch` or `fly deploy`.
-app = "petal-and-stem-demo"
+app = "stem-chat"
 primary_region = "lhr"
 
 [build]
@@ -30,4 +30,4 @@ primary_region = "lhr"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "256mb"
+  memory = "512mb"

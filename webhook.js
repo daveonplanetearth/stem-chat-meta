@@ -10,7 +10,7 @@ import { accountUpdateWaba, applyContactSync, importHistory } from "./coexistenc
 import { recordAppEcho } from "./inbox.js";
 import { WEBHOOK_KEYS } from "./meta-usage.js";
 import { MESSAGING_FIELDS, claimEcho, igsidOf, instagramEvents, readInstagramEvent } from "./instagram.js";
-import { handleCommentWebhook } from "./keywords.js";
+import { commentMatches, handleCommentWebhook } from "./keywords.js";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "text/plain" });
@@ -141,6 +141,32 @@ function inOrder(key, task) {
 // --- Instagram (instagram.js) ---
 
 // ctx.instagramShopFor(igUserId) returns the shop whose Instagram account an event is for, or null.
+// What one Instagram webhook entry holds, for the log (no message or comment text). postFor(mediaId):
+// the Stem Chat keyword post a comment is on, or null.
+export function describeInstagramEntry(entry, postFor = () => null) {
+  const parts = [];
+  for (const c of entry.changes ?? []) {
+    if (c.field === "comments") {
+      const mediaId = c.value?.media?.id ?? null;
+      const post = mediaId ? postFor(mediaId) : null;
+      const why = !post
+        ? "not a keyword post: ignored"
+        : !commentMatches(c.value?.text, post.keyword)
+          ? `no ${post.keyword} in it: ignored`
+          : post.paused
+            ? `${post.keyword}, but the post is paused`
+            : post.keyword;
+      parts.push(`comment on post ${mediaId ?? "?"} (${why})`);
+    } else parts.push(MESSAGING_FIELDS.has(c.field) ? `${c.field} event` : `${c.field} (not read)`);
+  }
+  for (const e of entry.messaging ?? []) {
+    parts.push(e.message?.is_echo ? "a message the shop sent" : e.message ? "a customer's message" : e.postback ? "a button tap" : e.read ? "a read receipt" : e.reaction ? "a reaction" : "a messaging event");
+  }
+  // Events for an app that isn't the conversation's primary receiver (another app controls it).
+  if (entry.standby?.length) parts.push(`${entry.standby.length} standby event${entry.standby.length === 1 ? "" : "s"} (another app controls these conversations)`);
+  return parts.join(", ") || "nothing Stem Chat reads";
+}
+
 async function handleInstagram(body, ctx) {
   for (const entry of body.entry ?? []) {
     const shop = ctx.instagramShopFor?.(String(entry.id ?? ""));
@@ -150,6 +176,7 @@ async function handleInstagram(body, ctx) {
     }
     // A real webhook (not instagram-poll.js's): checking for this shop can slow down (meta-usage.js).
     if (ctx.instagramSeen) {
+      console.log(`Instagram webhook for shop ${shop.shopId}: ${describeInstagramEntry(entry, (mediaId) => shop.store.posts?.postForMedia?.(mediaId) ?? null)}`);
       ctx.instagramSeen(String(entry.id));
       const at = (ctx.now?.() ?? new Date()).toISOString();
       if (instagramEvents(entry).length) shop.store.setKv(WEBHOOK_KEYS.messages.seen, at);

@@ -183,7 +183,7 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `seed-demo.js` | `npm run seed-demo`: four weeks of made-up conversations (`--clear`, `--reseed`, `--shop=2`) |
 | `add-test-shop.js`, `send-test-message.js`, `shop-settings.js` | `npm run add-test-shop`, `npm run test-message`, `npm run shop-settings` (see above) |
 | `shop-page.js` | The Fleurs front page at `/shop` (from `fleurs-home.html`) with a "Chat with us" WhatsApp button |
-| `Dockerfile`, `docker-compose.yml`, `fly.toml`, `DEPLOY.md` | Running in Docker locally, and deployment |
+| `Dockerfile`, `docker-compose.yml`, `fly.toml`, `fly-secrets.js`, `DEPLOY.md` | Running in Docker locally, and deployment (Fly.io: `fly-secrets.js` copies `.env` to Fly secrets) |
 | `test-*.js` | 150 offline tests (`npm test`) |
 
 ## Notes

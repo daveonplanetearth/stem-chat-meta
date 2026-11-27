@@ -75,7 +75,7 @@ await test("Instagram Login: Instagram's own login page, the code swapped for a 
   assert.deepEqual((await client.accounts("IGAA-long")).data, { data: [{ id: IG_ACCOUNT, username: "boulevardflorists" }] }, "the professional account ID, not the app-scoped one");
   assert.equal(meta.requests.at(-1).url, "https://graph.instagram.com/v27.0/me?fields=user_id,username");
   await client.subscribe(IG_ACCOUNT, "IGAA-long");
-  assert.equal(meta.requests.at(-1).url, "https://graph.instagram.com/v27.0/me/subscribed_apps?subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral,comments");
+  assert.equal(meta.requests.at(-1).url, "https://graph.instagram.com/v27.0/me/subscribed_apps?subscribed_fields=messages,comments");
   assert.equal(meta.requests.at(-1).init.method, "POST");
   await client.send(IG_ACCOUNT, "IGAA-long", { recipient: { id: "1" }, message: { text: "hi" } });
   assert.equal(meta.requests.at(-1).url, `https://graph.instagram.com/v27.0/${IG_ACCOUNT}/messages`);
@@ -107,7 +107,7 @@ await test("Instagram Login: its error shape is read, and a token without commen
   });
   const subscribed = await noComments.subscribe(IG_ACCOUNT, "t");
   assert.deepEqual([subscribed.ok, subscribed.withoutComments], [true, true]);
-  assert.match(urls[1], /subscribed_fields=messages,messaging_postbacks,messaging_seen,messaging_referral$/);
+  assert.match(urls[1], /subscribed_fields=messages$/);
 });
 
 function connectHarness(client) {

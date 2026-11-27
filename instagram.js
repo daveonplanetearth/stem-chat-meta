@@ -15,7 +15,7 @@ const DAY = 24 * HOUR;
 
 export const STANDARD_WINDOW = DAY; // the assistant, and anyone, within 24 hours of the customer's last message
 export const HUMAN_AGENT_WINDOW = 7 * DAY; // people only, with the Human Agent tag
-export const SUBSCRIBED_FIELDS = ["messages", "messaging_postbacks", "messaging_seen", "messaging_referral", "comments"];
+export const SUBSCRIBED_FIELDS = ["messages", "comments"];
 // What comment keywords need on top of messaging (the Comment keywords PRD).
 export const POST_PERMISSIONS = ["instagram_content_publish", "instagram_manage_comments"];
 
