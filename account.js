@@ -7,10 +7,13 @@
 //   GET/POST /account/terms           accept new terms
 //   GET      /account                 your account; POST /account/sign-out-everywhere
 //   POST     /logout
-//   GET      /super                   the super-admin's shops: invite, resend, revoke, open a shop
+//   GET/POST /review/…                a reviewer link (Meta's App Review); pressing Sign in uses it
+//   GET      /super                   the super-admin's shops: invite, resend, revoke, open a shop,
+//                                     and reviewer links (POST /super/review-links, …/revoke)
 // The link pages only use a link when the button is pressed, so email scanners that open links
 // can't use them up.
 
+import { REVIEW_LINK_DAYS, REVIEW_LINK_MAX_DAYS, isReviewer } from "./auth.js";
 import { features } from "./features.js";
 import { PRODUCT, brand, esc, footer, loginBrand, page } from "./layout.js";
 import { qrSvg } from "./qr.js";
@@ -205,9 +208,11 @@ function renderTerms({ error = null } = {}) {
 }
 
 function renderAccount({ user, notice: message = null }) {
-  const authenticator = user.totp_enabled_at
-    ? `<p>Authenticator app: <strong>on</strong>.</p>`
-    : `<p>Authenticator app: off. <a href="/account/authenticator">Set one up</a></p>`;
+  const authenticator = isReviewer(user)
+    ? `<p class="muted">You're signed in with a reviewer link, so there's no authenticator app.</p>`
+    : user.totp_enabled_at
+      ? `<p>Authenticator app: <strong>on</strong>.</p>`
+      : `<p>Authenticator app: off. <a href="/account/authenticator">Set one up</a></p>`;
   return page(
     `${PRODUCT} – your account`,
     `<main class="wrap" style="max-width:640px">
@@ -232,7 +237,36 @@ const STATUS_LABELS = {
 };
 const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" }) : "");
 
-export function renderSuper({ shops, termsReady, error = null, message = null, form = {}, audit = [] }) {
+const dateTime = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }) : "");
+
+// Reviewer links for Meta's App Review: create one for a shop (shown once), see their use, revoke.
+function reviewLinksCard({ shops, reviewLinks, newReviewLink, now }) {
+  const status = (l) => (l.revoked_at ? `revoked ${dateTime(l.revoked_at)}` : l.expires_at <= now.toISOString() ? "expired" : `works until ${dateTime(l.expires_at)}`);
+  const rows = reviewLinks
+    .map(
+      (l) => `<tr><td>#${l.id}</td><td>${esc(l.shop_name ?? `#${l.shop_id}`)}</td><td>${esc(dateTime(l.created_at))}</td><td>${esc(status(l))}</td>
+        <td>${l.uses}${l.last_used_at ? `<br><span class="muted">last ${esc(dateTime(l.last_used_at))}</span>` : ""}</td>
+        <td>${!l.revoked_at && l.expires_at > now.toISOString() ? `<form method="post" action="/super/review-links/${l.id}/revoke"><button class="secondary" type="submit">Revoke</button></form>` : ""}</td></tr>`
+    )
+    .join("");
+  const shown = newReviewLink
+    ? `<div class="notice ok"><p>Reviewer link #${newReviewLink.id}, working until ${esc(dateTime(newReviewLink.expiresAt.toISOString()))}. Copy it now: it isn't shown again.</p>
+        <p><input type="text" readonly value="${esc(newReviewLink.link)}" aria-label="Reviewer link" onclick="this.select()"></p></div>`
+    : "";
+  return `<div class="card" style="overflow-x:auto">
+    <h2>Reviewer links</h2>
+    <p class="muted">For Meta's App Review: a secret link that signs reviewers in to a test shop as staff, without email. They can see the shop but can't connect or disconnect its accounts. Put it in the reviewer instructions only, and revoke it when the review is over.</p>
+    ${shown}
+    <form method="post" action="/super/review-links" class="invite-owner">
+      <select name="shopId" aria-label="Shop for the reviewer link" required>${shops.map(({ shop }) => `<option value="${shop.id}">${esc(shop.name)} (#${shop.id})</option>`).join("")}</select>
+      <input name="days" type="number" min="1" max="${REVIEW_LINK_MAX_DAYS}" value="${REVIEW_LINK_DAYS}" aria-label="Days the link works" style="width:5em"> days
+      <button class="secondary" type="submit">Create reviewer link</button>
+    </form>
+    ${rows ? `<table class="shops"><thead><tr><th>Link</th><th>Shop</th><th>Created</th><th>Status</th><th>Uses</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+  </div>`;
+}
+
+export function renderSuper({ shops, termsReady, error = null, message = null, form = {}, audit = [], reviewLinks = [], newReviewLink = null, now = new Date() }) {
   const rows = shops
     .map(({ shop, owner, connection, instagram = null, invites }) => {
       const open = invites.filter((i) => !i.accepted_at && !i.revoked_at);
@@ -287,6 +321,7 @@ export function renderSuper({ shops, termsReady, error = null, message = null, f
         <table class="shops"><thead><tr><th>Shop</th><th>Stage</th><th>Owner</th>${features.whatsapp ? "<th>WhatsApp</th>" : ""}<th>Instagram</th><th></th></tr></thead>
         <tbody>${rows || '<tr><td colspan="6" class="muted">No shops yet.</td></tr>'}</tbody></table>
       </div>
+      ${reviewLinksCard({ shops, reviewLinks, newReviewLink, now })}
       <div class="card" style="overflow-x:auto">
         <h2>Recent activity</h2>
         <table class="shops"><thead><tr><th>When</th><th>What</th><th>Shop</th><th>Who</th><th>Detail</th></tr></thead>
@@ -298,7 +333,7 @@ export function renderSuper({ shops, termsReady, error = null, message = null, f
 
 // --- Routes ---
 
-const ACCOUNT_PATHS = /^\/(login(\/verify)?|invite|logout|account(\/.*)?|super(\/.*)?)$/;
+const ACCOUNT_PATHS = /^\/(login(\/verify)?|invite|logout|review(\/[A-Za-z0-9_-]{1,100})?|account(\/.*)?|super(\/.*)?)$/;
 
 // ctx: { auth, database, secure(req), clientIp(req) }. Returns true if it handled the request.
 export async function handleAccount({ req, res, url, readBody, ctx }) {
@@ -375,6 +410,29 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
     return true;
   }
 
+  // A reviewer link (Meta's App Review). Like the emailed links, it's only used when the button is
+  // pressed, so link checkers don't start sessions.
+  if (p === "/review" || p.startsWith("/review/")) {
+    const token = req.method === "POST" ? String((await form()).get("token") ?? "") : p.slice("/review/".length);
+    const checked = token ? auth.checkReviewLink(token, ctx.clientIp(req)) : "expired";
+    if (checked === "too_many") {
+      sendHtml(res, 429, card("try later", `<h1 style="font-size:24px">Too many tries</h1><p>Please wait a while and try again.</p>`));
+      return true;
+    }
+    if (checked !== "ok") {
+      sendHtml(res, 410, renderLinkExpired("reviewer link"));
+      return true;
+    }
+    if (req.method === "POST") {
+      const signed = auth.useReviewLink(token, ctx.clientIp(req));
+      if (!signed) sendHtml(res, 410, renderLinkExpired("reviewer link"));
+      else redirect(res, "/admin", signedInCookie(signed));
+      return true;
+    }
+    sendHtml(res, 200, renderLinkButton({ action: "/review", token, heading: `Sign in to ${PRODUCT} for App Review`, button: "Sign in" }));
+    return true;
+  }
+
   if (p === "/logout") {
     if (req.method !== "POST") {
       redirect(res, "/login");
@@ -413,7 +471,8 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
   }
 
   if (p === "/account/authenticator") {
-    if (user.totp_enabled_at) {
+    // A reviewer's authenticator would lock the other reviewers out.
+    if (user.totp_enabled_at || isReviewer(user)) {
       redirect(res, "/account");
       return true;
     }
@@ -484,12 +543,14 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
           })),
           termsReady: Boolean(auth.termsVersion),
           audit: database.auditLog(25),
+          reviewLinks: database.listReviewLinks(20),
+          now: new Date(),
           ...extra,
         })
       );
 
     if (p === "/super" && req.method === "GET") {
-      const notices = { invited: "Invitation sent.", resent: "Invitation sent again.", revoked: "Invitation revoked.", not_emailed: "The invitation was created, but the email couldn't be sent. Try Resend." };
+      const notices = { invited: "Invitation sent.", resent: "Invitation sent again.", revoked: "Invitation revoked.", not_emailed: "The invitation was created, but the email couldn't be sent. Try Resend.", review_link_revoked: "Reviewer link revoked, and its sessions ended." };
       show(200, { message: notices[url.searchParams.get("notice")] ?? null });
       return true;
     }
@@ -518,6 +579,25 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
         auth.revokeInvite(id, user.id);
         redirect(res, "/super?notice=revoked");
       }
+      return true;
+    }
+
+    // The new link is shown on this page once, never in a redirect's address.
+    if (p === "/super/review-links" && req.method === "POST") {
+      const data = await form();
+      try {
+        const created = auth.createReviewLink({ shopId: data.get("shopId"), days: data.get("days") || REVIEW_LINK_DAYS, createdBy: user.id });
+        show(200, { newReviewLink: created });
+      } catch (err) {
+        show(400, { error: err.message });
+      }
+      return true;
+    }
+
+    const reviewRevoke = p.match(/^\/super\/review-links\/(\d+)\/revoke$/);
+    if (reviewRevoke && req.method === "POST") {
+      auth.revokeReviewLink(Number(reviewRevoke[1]), user.id);
+      redirect(res, "/super?notice=review_link_revoked");
       return true;
     }
 

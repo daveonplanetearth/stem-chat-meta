@@ -206,6 +206,8 @@ try {
         role TEXT NOT NULL, totp_secret_encrypted TEXT, totp_key_id TEXT, totp_enabled_at TEXT, created_at TEXT NOT NULL, last_sign_in_at TEXT);
       CREATE TABLE connect_attempts (id_hash TEXT PRIMARY KEY, shop_id INTEGER NOT NULL, user_id INTEGER, status TEXT NOT NULL DEFAULT 'started',
         created_at TEXT NOT NULL, used_at TEXT, finished_at TEXT, waba_id TEXT, session_event TEXT, token_encrypted TEXT, key_id TEXT, error TEXT);
+      CREATE TABLE sessions (id_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL, second_factor_at TEXT, acting_shop_id INTEGER);
       PRAGMA user_version = 4;
     `);
     migrate(db);

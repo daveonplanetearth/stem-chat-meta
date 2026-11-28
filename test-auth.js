@@ -2,6 +2,7 @@
 // Uses a pretend clock and a pretend mailbox. Run: npm test
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { createAuth } from "./auth.js";
 import { openDatabase } from "./store.js";
 import { newTokenKey, parseTokenKeys } from "./tokens.js";
@@ -357,6 +358,92 @@ await test("a lost phone: resetting the authenticator ends every session and ask
   const next = await adminSession(ctx);
   assert.equal(ctx.auth.secondFactorNeeded(ctx.auth.readSession(next)), "setup");
   assert.deepEqual(resetAuthenticator(ctx.database, "nobody@example.com"), { found: false, sessionsEnded: 0 });
+});
+
+await test("reviewer links: one secret link signs several reviewers in to the test shop as staff, without email", async () => {
+  const { auth, database, mailbox } = setup();
+  const shopId = database.createShop({ name: "Test Florist", status: "live" });
+  assert.throws(() => auth.createReviewLink({ shopId: 999 }), /no such shop/);
+  assert.throws(() => auth.createReviewLink({ shopId, days: 91 }), /1 to 90 days/);
+  assert.ok(auth.createReviewLink({ shopId, days: 90 }).link);
+  assert.throws(() => auth.createReviewLink({ shopId, days: 0 }), /1 to 90 days/);
+
+  const created = auth.createReviewLink({ shopId, days: 14, createdBy: null });
+  const token = created.link.match(/^https:\/\/app\.stemchat\.co\.uk\/review\/([\w-]{43})$/)?.[1];
+  assert.ok(token, created.link);
+  assert.equal(database.findReviewLink(token), null, "only a hash is stored");
+  assert.equal(auth.checkReviewLink(token, "1.1.1.1"), "ok");
+  assert.equal(auth.checkReviewLink("made-up", "1.1.1.1"), "expired");
+
+  const first = auth.useReviewLink(token, "1.1.1.1");
+  const second = auth.useReviewLink(token, "2.2.2.2");
+  assert.deepEqual([first.user.role, first.user.shop_id, first.user.name], ["staff", shopId, "Meta reviewer"]);
+  assert.equal(second.user.id, first.user.id, "the same reviewer user each time");
+  assert.equal(auth.shopForSession(auth.readSession(first.sessionId)), shopId);
+  assert.equal(auth.needsTerms(first.user), false, "reviewers don't accept the shop's terms");
+  assert.equal(auth.secondFactorNeeded(auth.readSession(first.sessionId)), null);
+  assert.equal(database.listReviewLinks()[0].uses, 2);
+  assert.equal(database.auditLog()[0].action, "review_link_used");
+
+  // The reviewer's address can't be used to ask for an emailed link.
+  await auth.requestSignIn(first.user.email, "1.1.1.1");
+  assert.equal(mailbox.length, 0);
+
+  // A second link for the same shop uses the same reviewer user.
+  const again = auth.createReviewLink({ shopId, days: 1 });
+  assert.equal(auth.useReviewLink(again.link.split("/").at(-1), "1.1.1.1").user.id, first.user.id);
+});
+
+await test("reviewer sessions last 12 hours at most, never past the link, and end when it's revoked or expires", async () => {
+  const { auth, database, clock } = setup();
+  const shopId = database.createShop({ name: "Test Florist", status: "live" });
+  const long = auth.createReviewLink({ shopId, days: 14 });
+  const token = long.link.split("/").at(-1);
+  const s1 = auth.useReviewLink(token, "1.1.1.1");
+  clock.advance(11 * 60 * MINUTE);
+  assert.ok(auth.readSession(s1.sessionId));
+  assert.equal(auth.readSession(s1.sessionId).refreshed, undefined, "never moves forward");
+  clock.advance(2 * 60 * MINUTE);
+  assert.equal(auth.readSession(s1.sessionId), null, "over after 12 hours");
+
+  const s2 = auth.useReviewLink(token, "1.1.1.1");
+  const s3 = auth.useReviewLink(token, "2.2.2.2");
+  assert.equal(auth.revokeReviewLink(long.id), true);
+  assert.equal(auth.readSession(s2.sessionId), null, "revoking ends its sessions");
+  assert.equal(auth.readSession(s3.sessionId), null);
+  assert.equal(auth.checkReviewLink(token, "1.1.1.1"), "expired");
+  assert.equal(auth.useReviewLink(token, "1.1.1.1"), null);
+  assert.equal(auth.revokeReviewLink(long.id), false, "already revoked");
+  assert.equal(database.auditLog()[0].action, "review_link_revoked");
+
+  // A one-day link: a session started 20 hours in ends when the link does, 4 hours later.
+  const short = auth.createReviewLink({ shopId, days: 1 });
+  const shortToken = short.link.split("/").at(-1);
+  clock.advance(20 * 60 * MINUTE);
+  const s4 = auth.useReviewLink(shortToken, "1.1.1.1");
+  assert.equal(new Date(database.getSession(crypto.createHash("sha256").update(s4.sessionId).digest("hex"), clock.now).expires_at).getTime(), new Date(short.expiresAt).getTime());
+  clock.advance(5 * 60 * MINUTE);
+  assert.equal(auth.readSession(s4.sessionId), null);
+  assert.equal(auth.checkReviewLink(shortToken, "1.1.1.1"), "expired");
+});
+
+await test("reviewer links: guessing is rate-limited, and an authenticator on the reviewer user stops its links", async () => {
+  const { auth, database, clock } = setup();
+  const shopId = database.createShop({ name: "Test Florist", status: "live" });
+  const created = auth.createReviewLink({ shopId });
+  const token = created.link.split("/").at(-1);
+  for (let i = 0; i < 30; i++) auth.checkReviewLink(`guess-${i}`, "6.6.6.6");
+  assert.equal(auth.checkReviewLink(token, "6.6.6.6"), "too_many");
+  assert.equal(auth.useReviewLink(token, "6.6.6.6"), null);
+  assert.equal(auth.checkReviewLink(token, "1.1.1.1"), "ok", "other addresses still work");
+
+  // The account page doesn't offer reviewers an authenticator, but if one were set up anyway, it
+  // would lock the other reviewers out, so the links stop instead.
+  const { sessionId, user } = auth.useReviewLink(token, "1.1.1.1");
+  const { secret } = auth.startTotpSetup(user.id);
+  assert.equal(auth.confirmTotpSetup(sessionId, totpCode(secret, stepAt(clock.now))), "ok");
+  assert.equal(auth.checkReviewLink(token, "1.1.1.1"), "expired");
+  assert.throws(() => auth.createReviewLink({ shopId }), /authenticator/);
 });
 
 console.log(`\n${passed} tests passed`);

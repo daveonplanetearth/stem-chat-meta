@@ -466,6 +466,29 @@ export const MIGRATIONS = [
       addColumns(db, "posts", { link: "TEXT", button_label: "TEXT" });
     },
   },
+  {
+    version: 14,
+    name: "Reviewer links for Meta's App Review",
+    // A secret link that signs Meta's reviewers in to a test shop as its reviewer user, without email,
+    // until it expires or is revoked. Only a hash of the link is kept. sessions.review_link_id: the
+    // link a session came from, so revoking the link ends its sessions.
+    up(db) {
+      db.exec(`
+        CREATE TABLE review_links (
+          id            INTEGER PRIMARY KEY AUTOINCREMENT,
+          token_hash    TEXT NOT NULL UNIQUE,
+          user_id       INTEGER NOT NULL REFERENCES users (id),
+          created_by    INTEGER REFERENCES users (id),
+          created_at    TEXT NOT NULL,
+          expires_at    TEXT NOT NULL,
+          revoked_at    TEXT,
+          uses          INTEGER NOT NULL DEFAULT 0,
+          last_used_at  TEXT
+        );
+      `);
+      addColumns(db, "sessions", { review_link_id: "INTEGER REFERENCES review_links (id)" });
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

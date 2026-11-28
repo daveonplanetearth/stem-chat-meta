@@ -15,6 +15,13 @@ export const LINK_MINUTES = 15;
 export const INVITE_DAYS = 7;
 export const OWNER_SESSION_DAYS = 30;
 export const ADMIN_SESSION_HOURS = 12;
+// Reviewer links (for Meta's App Review): how long one works by default and at most, and how long
+// each session it starts lasts. Reviewer users have an address that can't receive email.
+export const REVIEW_LINK_DAYS = 14;
+export const REVIEW_LINK_MAX_DAYS = 90;
+export const REVIEW_SESSION_HOURS = 12;
+export const REVIEWER_DOMAIN = "reviewers.invalid";
+export const isReviewer = (user) => Boolean(user?.email?.endsWith(`@${REVIEWER_DOMAIN}`));
 
 export const hashSecret = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
 const newSecret = () => crypto.randomBytes(32).toString("base64url");
@@ -43,6 +50,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
   const linkLimitPerEmail = createRateLimiter({ limit: 5, windowMs: HOUR, now });
   const linkLimitPerIp = createRateLimiter({ limit: 20, windowMs: HOUR, now });
   const codeLimit = createRateLimiter({ limit: 5, windowMs: 10 * MINUTE, now });
+  const reviewLinkLimit = createRateLimiter({ limit: 30, windowMs: HOUR, now });
   const later = (ms) => new Date(now().getTime() + ms);
 
   // A person can use their account if it's an owner's, or the super-admin's while it's still the
@@ -64,7 +72,8 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
       database.audit({ userId: id, action: "super_admin_created", at: now() });
       user = database.getUser(id);
     }
-    if (!mayUse(user)) return { ok: true };
+    // Reviewer users sign in with their reviewer link; their address can't receive email anyway.
+    if (!mayUse(user) || isReviewer(user)) return { ok: true };
 
     const token = newSecret();
     database.saveLoginToken({
@@ -218,7 +227,8 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
   // --- Terms ---
 
   // Owners accept the current TERMS_VERSION; a new version asks them again.
-  const needsTerms = (user) => Boolean(termsVersion && user.role !== "super_admin" && !database.hasAccepted(user.id, termsVersion));
+  // Meta's reviewers aren't the shop's people, so they aren't asked to accept its terms.
+  const needsTerms = (user) => Boolean(termsVersion && user.role !== "super_admin" && !isReviewer(user) && !database.hasAccepted(user.id, termsVersion));
 
   function acceptTerms(userId) {
     database.recordAcceptance(userId, termsVersion, now());
@@ -226,11 +236,12 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
 
   // --- Sessions ---
 
-  function startSession(user) {
+  // until: when a reviewer link's session must end (see useReviewLink).
+  function startSession(user, { reviewLinkId = null, until = null } = {}) {
     const sessionId = newSecret();
     const length = user.role === "super_admin" ? ADMIN_SESSION_HOURS * HOUR : OWNER_SESSION_DAYS * DAY;
-    const expiresAt = later(length);
-    database.createSession({ idHash: hashSecret(sessionId), userId: user.id, expiresAt, at: now() });
+    const expiresAt = until ?? later(length);
+    database.createSession({ idHash: hashSecret(sessionId), userId: user.id, expiresAt, reviewLinkId, at: now() });
     database.touchSignIn(user.id, now());
     return { sessionId, expiresAt };
   }
@@ -242,6 +253,14 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
     const idHash = hashSecret(sessionId);
     const session = database.getSession(idHash, now());
     if (!session || !mayUse(session.user)) return null;
+    if (session.review_link_id) {
+      // A reviewer's session ends when its link is revoked or expires, and never moves forward.
+      if (!reviewLinkWorks(database.getReviewLink(session.review_link_id))) {
+        database.deleteSession(idHash);
+        return null;
+      }
+      return session;
+    }
     if (session.user.role !== "super_admin" && now().getTime() - new Date(session.last_seen_at).getTime() > HOUR) {
       const expiresAt = later(OWNER_SESSION_DAYS * DAY);
       database.touchSession(idHash, expiresAt, now());
@@ -335,6 +354,72 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
     database.setActingShop(hashSecret(sessionId), null);
   }
 
+  // --- Reviewer links (Meta's App Review) ---
+  // Meta's reviewers have no email address to sign in with, so the super-admin gives them a secret link
+  // to one test shop. It signs in as the shop's reviewer user, a member of staff: they see the shop but
+  // can't connect or disconnect its accounts. Only a hash of the link is kept; it works for several
+  // reviewers until it expires or is revoked, and each session lasts at most 12 hours.
+
+  const reviewLinkWorks = (link) =>
+    Boolean(link && !link.revoked_at && link.expires_at > now().toISOString() && reviewerMayUse(database.getUser(link.user_id)));
+  // An authenticator would lock the other reviewers out, so a reviewer user with one can't use links.
+  const reviewerMayUse = (user) => Boolean(user && isReviewer(user) && mayUse(user) && !user.totp_enabled_at);
+
+  function reviewerFor(shopId) {
+    const email = `meta-reviewer-${shopId}@${REVIEWER_DOMAIN}`;
+    const existing = database.userByEmail(email);
+    if (existing) return existing;
+    const id = database.createUser({ shopId, email, name: "Meta reviewer", role: "staff", at: now() });
+    return database.getUser(id);
+  }
+
+  // Returns { id, link, expiresAt }. The link is shown once; only its hash is stored.
+  function createReviewLink({ shopId, days = REVIEW_LINK_DAYS, createdBy = null }) {
+    const shop = database.getShop(Number(shopId));
+    if (!shop) throw new Error("There's no such shop");
+    const length = Number(days);
+    if (!Number.isInteger(length) || length < 1 || length > REVIEW_LINK_MAX_DAYS) {
+      throw new Error(`A reviewer link can work for 1 to ${REVIEW_LINK_MAX_DAYS} days`);
+    }
+    const token = newSecret();
+    const expiresAt = later(length * DAY);
+    const id = database.transaction(() => {
+      const user = reviewerFor(shop.id);
+      if (!reviewerMayUse(user)) throw new Error("The shop's reviewer user can't use links (it has an authenticator app)");
+      const id = database.createReviewLink({ tokenHash: hashSecret(token), userId: user.id, createdBy, expiresAt, at: now() });
+      database.audit({ userId: createdBy, shopId: shop.id, action: "review_link_created", detail: `link ${id}, ${length} days`, at: now() });
+      return id;
+    });
+    return { id, link: `${base}/review/${token}`, expiresAt };
+  }
+
+  // Whether a link still works, without using it. ip: for the rate limit, so links can't be guessed.
+  // Returns "ok", "expired" or "too_many".
+  function checkReviewLink(token, ip = "") {
+    if (!reviewLinkLimit(`ip:${ip}`)) return "too_many";
+    return reviewLinkWorks(database.findReviewLink(hashSecret(token))) ? "ok" : "expired";
+  }
+
+  // Starts a reviewer's session. Returns { sessionId, expiresAt, user }, or null if the link doesn't work.
+  function useReviewLink(token, ip = "") {
+    if (checkReviewLink(token, ip) !== "ok") return null;
+    const link = database.findReviewLink(hashSecret(token));
+    if (!database.useReviewLink(link.id, now())) return null;
+    const user = database.getUser(link.user_id);
+    const until = new Date(Math.min(later(REVIEW_SESSION_HOURS * HOUR).getTime(), new Date(link.expires_at).getTime()));
+    database.audit({ userId: user.id, shopId: user.shop_id, action: "review_link_used", detail: `link ${link.id}`, at: now() });
+    return { ...startSession(user, { reviewLinkId: link.id, until }), user };
+  }
+
+  // Ends the link and every session it started.
+  function revokeReviewLink(id, by = null) {
+    const link = database.getReviewLink(Number(id));
+    if (!link) return false;
+    const revoked = database.revokeReviewLink(link.id, now());
+    if (revoked) database.audit({ userId: by, shopId: database.getUser(link.user_id)?.shop_id ?? null, action: "review_link_revoked", detail: `link ${link.id}`, at: now() });
+    return revoked;
+  }
+
   return {
     requestSignIn, checkSignInLink, useSignInLink,
     invite, inviteOwner, resendInvite, revokeInvite, checkInviteLink, acceptInvite,
@@ -342,6 +427,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
     readSession, endSession, endAllSessions,
     secondFactorNeeded, startTotpSetup, confirmTotpSetup, checkSecondFactor,
     shopForSession, openShopAsAdmin, closeShopAsAdmin,
+    createReviewLink, checkReviewLink, useReviewLink, revokeReviewLink,
     termsVersion,
   };
 }

@@ -125,6 +125,34 @@ try {
   r = await go("GET", "/super", { cookie: david });
   check("the existing shop keeps its stage", /My Florist[\s\S]*?<td>Live/.test(r.body), "");
 
+  // A reviewer link for Meta's App Review.
+  r = await go("POST", "/super/review-links", { cookie: david, form: { shopId: "1", days: "14" } });
+  const reviewLink = r.body.match(/value="(http:\/\/localhost:\d+\/review\/[\w-]{43})"/)?.[1];
+  check("David creates a reviewer link, shown once on the page", r.status === 200 && Boolean(reviewLink) && r.body.includes("isn't shown again"), r.status);
+  const reviewPath = reviewLink ? new URL(reviewLink).pathname : "/review/none";
+  r = await go("GET", reviewPath);
+  check("opening the reviewer link shows a Sign in button and doesn't sign in", r.status === 200 && r.body.includes("App Review") && !r.cookie, r.status);
+  r = await go("POST", "/review", { form: { token: reviewPath.split("/").at(-1) } });
+  const reviewer = r.cookie;
+  check("pressing Sign in signs the reviewer in to the shop's console", r.status === 303 && r.location === "/admin" && Boolean(reviewer), `${r.status} ${r.location}`);
+  r = await go("GET", "/admin", { cookie: reviewer });
+  check("the reviewer sees My Florist without being asked for terms or a code", r.status === 200 && r.body.includes("My Florist"), `${r.status} ${r.location}`);
+  r = await go("GET", "/super", { cookie: reviewer });
+  check("a reviewer can't open /super", r.status === 403, r.status);
+  r = await go("GET", "/account/authenticator", { cookie: reviewer });
+  check("a reviewer can't set up an authenticator", r.status === 303 && r.location === "/account", `${r.status} ${r.location}`);
+  r = await go("POST", "/api/instagram/disconnect", { cookie: reviewer, form: {} });
+  check("a reviewer can't disconnect Instagram", r.status === 303 && /owners_only/.test(r.location ?? ""), `${r.status} ${r.location}`);
+  r = await go("GET", "/super", { cookie: david });
+  const linkId = r.body.match(/action="\/super\/review-links\/(\d+)\/revoke"/)?.[1];
+  check("All shops lists the link with its use", Boolean(linkId) && r.body.includes("review_link_used"), "");
+  r = await go("POST", `/super/review-links/${linkId}/revoke`, { cookie: david, form: {} });
+  check("David revokes the link", r.status === 303 && r.location === "/super?notice=review_link_revoked", `${r.status} ${r.location}`);
+  r = await go("GET", "/admin", { cookie: reviewer });
+  check("revoking ends the reviewer's session", r.status === 303 && r.location === "/login", `${r.status} ${r.location}`);
+  r = await go("GET", reviewPath);
+  check("a revoked link says it has expired", r.status === 410, r.status);
+
   // Protections, and the retired shared password.
   r = await go("POST", "/login", { form: { email: "x@example.com" }, headers: { origin: "https://evil.example" } });
   check("a form posted from another site is refused", r.status === 403, r.status);

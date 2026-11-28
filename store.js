@@ -274,7 +274,7 @@ export function openDatabase(dbPath = "data/florist.db") {
     retireInviteTokens: db.prepare(`UPDATE login_tokens SET used_at = ? WHERE invite_id = ? AND used_at IS NULL`),
 
     createSession: db.prepare(
-      `INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen_at, review_link_id) VALUES (?, ?, ?, ?, ?, ?)`
     ),
     getSession: db.prepare(`SELECT * FROM sessions WHERE id_hash = ? AND expires_at > ?`),
     touchSession: db.prepare(`UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE id_hash = ?`),
@@ -283,6 +283,21 @@ export function openDatabase(dbPath = "data/florist.db") {
     deleteSession: db.prepare(`DELETE FROM sessions WHERE id_hash = ?`),
     deleteUserSessions: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
     deleteExpiredSessions: db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`),
+    deleteReviewLinkSessions: db.prepare(`DELETE FROM sessions WHERE review_link_id = ?`),
+
+    createReviewLink: db.prepare(
+      `INSERT INTO review_links (token_hash, user_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`
+    ),
+    getReviewLink: db.prepare(`SELECT * FROM review_links WHERE id = ?`),
+    findReviewLink: db.prepare(`SELECT * FROM review_links WHERE token_hash = ?`),
+    useReviewLink: db.prepare(
+      `UPDATE review_links SET uses = uses + 1, last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`
+    ),
+    revokeReviewLink: db.prepare(`UPDATE review_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`),
+    listReviewLinks: db.prepare(`
+      SELECT review_links.*, users.shop_id AS shop_id, shops.name AS shop_name
+      FROM review_links JOIN users ON users.id = review_links.user_id LEFT JOIN shops ON shops.id = users.shop_id
+      ORDER BY review_links.id DESC LIMIT ?`),
 
     recordAcceptance: db.prepare(
       `INSERT OR IGNORE INTO acceptances (user_id, terms_version, accepted_at) VALUES (?, ?, ?)`
@@ -848,8 +863,9 @@ export function openDatabase(dbPath = "data/florist.db") {
 
     // --- Sessions (only hashes of session IDs are stored; see auth.js) ---
 
-    createSession({ idHash, userId, expiresAt, at = new Date() }) {
-      statements.createSession.run(idHash, userId, at.toISOString(), expiresAt.toISOString(), at.toISOString());
+    // reviewLinkId: the reviewer link the session came from (see auth.js), or null.
+    createSession({ idHash, userId, expiresAt, reviewLinkId = null, at = new Date() }) {
+      statements.createSession.run(idHash, userId, at.toISOString(), expiresAt.toISOString(), at.toISOString(), reviewLinkId);
     },
 
     // The session, if it exists and hasn't expired, with its user as `user`.
@@ -882,6 +898,37 @@ export function openDatabase(dbPath = "data/florist.db") {
 
     deleteExpiredSessions(at = new Date()) {
       return Number(statements.deleteExpiredSessions.run(at.toISOString()).changes);
+    },
+
+    // --- Reviewer links for Meta's App Review (only hashes of the links are stored; see auth.js) ---
+
+    createReviewLink({ tokenHash, userId, createdBy = null, expiresAt, at = new Date() }) {
+      return Number(statements.createReviewLink.run(tokenHash, userId, createdBy, at.toISOString(), expiresAt.toISOString()).lastInsertRowid);
+    },
+
+    getReviewLink(id) {
+      return statements.getReviewLink.get(id) ?? null;
+    },
+
+    findReviewLink(tokenHash) {
+      return statements.findReviewLink.get(tokenHash) ?? null;
+    },
+
+    // Counts a use. False if the link is revoked or has expired.
+    useReviewLink(id, at = new Date()) {
+      return Number(statements.useReviewLink.run(at.toISOString(), id, at.toISOString()).changes) > 0;
+    },
+
+    // Revokes the link and ends the sessions it started. False if it was already revoked.
+    revokeReviewLink(id, at = new Date()) {
+      const revoked = Number(statements.revokeReviewLink.run(at.toISOString(), id).changes) > 0;
+      statements.deleteReviewLinkSessions.run(id);
+      return revoked;
+    },
+
+    // The newest links, with their shop's ID and name.
+    listReviewLinks(limit = 20) {
+      return statements.listReviewLinks.all(limit);
     },
 
     // --- Connecting WhatsApp: attempts and the set-up job's steps (see setup-job.js) ---
