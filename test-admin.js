@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parseSettingsForm, renderDashboard } from "./admin.js";
+import { inboxLine, parseSettingsForm, renderDashboard } from "./admin.js";
 import { handleIncoming } from "./conversation.js";
 import { DEMO_PREFIX, generateDemoData, seedStore } from "./seed-demo.js";
 import { formatMinutes, summarise } from "./stats.js";
@@ -184,6 +184,16 @@ await test("the dashboard renders with escaped content", () => {
   assert.match(html, /Caught while closed/);
   assert.match(html, /Recent enquiries/);
   assert.match(html, /Turn off/);
+});
+
+await test("the dashboard's Inbox line: waiting for a reply, and unread messages", () => {
+  assert.equal(inboxLine({ waiting: 0, unread: 0 }), "Nothing waiting");
+  assert.equal(inboxLine({ waiting: 0, unread: 1 }), "1 unread message");
+  assert.equal(inboxLine({ waiting: 2, unread: 0 }), "2 waiting for a reply");
+  assert.equal(inboxLine({ waiting: 1, unread: 3 }), "1 waiting for a reply, 3 unread messages");
+  assert.equal(inboxLine({}), "Nothing waiting");
+  const html = renderDashboard({ settings, summary: summarise({ store: newShopStore(), settings, now }), status: { enabled: true, waiting: 0, unread: 1 } });
+  assert.match(html, /<dt>Inbox<\/dt><dd><a href="\/admin\/inbox">1 unread message<\/a>/);
 });
 
 console.log(`\n${passed} tests passed`);

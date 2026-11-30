@@ -101,8 +101,19 @@ export function placeholderValues(settings, name, now = new Date()) {
   return { name, replyTime: OPEN_REPLY, nextOpening: next ? `${next.when} at ${next.time}` : "next" };
 }
 
+// {name} becomes the customer's first name. When it isn't known (an Instagram account with no name set),
+// the name is left out with the comma or space before it: "Thanks for your message, {name}!" →
+// "Thanks for your message!", "Hi {name}!" → "Hi!", "{name}, thanks" → "Thanks".
+export function fillName(text, name) {
+  const t = String(text ?? "");
+  if (name) return t.replaceAll("{name}", name);
+  return t
+    .replace(/(^|[.!?]\s+)\{name\}[,:]?\s*(\p{Ll})?/gu, (_, start, letter) => start + (letter ? letter.toUpperCase() : ""))
+    .replace(/,?[ \t]*\{name\}/g, "");
+}
+
 export function fillPlaceholders(text, values) {
-  return Object.entries(PLACEHOLDERS).reduce((t, [key, token]) => t.replaceAll(token, values[key]), text);
+  return Object.entries(PLACEHOLDERS).reduce((t, [key, token]) => (key === "name" ? fillName(t, values.name) : t.replaceAll(token, values[key])), text);
 }
 
 // The standard status lines, for when the shop hasn't written its own.
@@ -116,14 +127,14 @@ export function greetingParts(settings, name, { open, now = new Date() }) {
   const values = placeholderValues(settings, name, now);
   const own = settings.greeting ? fillPlaceholders(settings.greeting, values) : null;
   if (!showsOpenStatus(settings)) {
-    return { hello: own ?? `Hi ${name}! Thanks for messaging ${settings.shopName}.`, status: null, invite: "Choose an option below, or just type your message." };
+    return { hello: own ?? fillName(`Hi {name}! Thanks for messaging ${settings.shopName}.`, name), status: null, invite: "Choose an option below, or just type your message." };
   }
   const line = open ? settings.openLine : settings.closedLine;
   const status = line ? fillPlaceholders(line, values) : standardStatus(settings, values, open);
   if (open) {
-    return { hello: own ?? `Hi ${name}! Thanks for messaging ${settings.shopName}.`, status, invite: "Choose an option below, or just type your message." };
+    return { hello: own ?? fillName(`Hi {name}! Thanks for messaging ${settings.shopName}.`, name), status, invite: "Choose an option below, or just type your message." };
   }
-  return { hello: own ?? `Thanks for your message, ${name}!`, status, invite: "In the meantime, choose an option below and I'll help where I can." };
+  return { hello: own ?? fillName("Thanks for your message, {name}!", name), status, invite: "In the meantime, choose an option below and I'll help where I can." };
 }
 
 const joinParts = ({ hello, status, invite }) => [hello, status, invite].filter(Boolean).join(" ");

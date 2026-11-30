@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { parseSettingsForm } from "./admin.js";
 import { handleIncoming } from "./conversation.js";
-import { conversationDetail, conversationList, handleInbox, recordAppEcho, renderInboxPage, waitingCount, windowInfo } from "./inbox.js";
+import { conversationDetail, conversationList, handleInbox, recordAppEcho, renderInboxPage, unreadCount, waitingCount, windowInfo } from "./inbox.js";
 import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
@@ -144,6 +144,25 @@ await test("unread: customer messages since the shop last had the conversation o
   assert.equal(conversationList(store, { now: at(71) })[0].unread, 1);
   store.saveMessage({ id: "app1", waId: CUSTOMER, direction: "out", type: "text", body: "Yes!", at: at(72), sender: "team", origin: "app" });
   assert.equal(conversationList(store, { now: at(73) })[0].unread, 0, "replied from the WhatsApp Business app");
+});
+
+await test("unread messages are counted for the dashboard, each one, until the conversation is opened", async () => {
+  const store = newShopStore();
+  const at = (minutes) => new Date(Date.now() - 60 * 60 * 1000 + minutes * 60 * 1000);
+  await customerSays(store, CUSTOMER, "Hello", at(0));
+  assert.equal(waitingCount(store), 0, "the assistant answered, no enquiry: not waiting for a reply…");
+  assert.equal(unreadCount(store), 1, "…but unread, so the dashboard says so");
+  assert.equal(unreadCount(store, { floristId: CUSTOMER }), 0, "the florist's own chat doesn't count");
+  await customerSays(store, CUSTOMER, "Are you open Sunday?", at(1));
+  assert.equal(unreadCount(store), 2, "messaging again counts again");
+  await customerSays(store, OTHER, "Do you have tulips?", at(2));
+  assert.equal(waitingCount(store), 1, "the question goes to the florist: waiting for a reply");
+  assert.equal(unreadCount(store), 3, "and its message is unread too");
+  const { ctx } = fakeCtx(store);
+  await call(ctx, "GET", `/admin/api/conversations/${CUSTOMER}?seen=1`);
+  assert.equal(unreadCount(store), 1, "opened in the inbox: its messages are read");
+  await customerSays(store, CUSTOMER, "Hello again", new Date(Date.now() + 60 * 1000));
+  assert.equal(unreadCount(store, { now: new Date(Date.now() + 2 * 60 * 1000) }), 2, "a new message after it was opened is unread");
 });
 
 await test("waiting conversations preview what the customer said, not the assistant's reply", async () => {

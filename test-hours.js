@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { closedMessage, isOpenNow, nextOpening, openMessage } from "./hours.js";
+import { closedMessage, fillName, fillPlaceholders, isOpenNow, nextOpening, openMessage } from "./hours.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
 
@@ -69,6 +69,17 @@ test("open message says the team will reply soon, never a reply time the shop sa
 test("never-open shop still gives a sensible message", () => {
   const msg = closedMessage({ shopName: "Test", openingHours: {} }, "Emma", tuesday10am);
   assert.match(msg, /as soon as we can/);
+});
+
+test("with no name, {name} is left out with the comma or space before it", () => {
+  assert.equal(fillName("Thanks for your message, {name}!", null), "Thanks for your message!");
+  assert.equal(fillName("Hi {name}! Thanks", null), "Hi! Thanks");
+  assert.equal(fillName("Thank you, {name}. We", null), "Thank you. We");
+  assert.equal(fillName("{name}, thanks for that", null), "Thanks for that");
+  assert.equal(fillName("Lovely. {name}, we will", null), "Lovely. We will");
+  assert.equal(fillName("Hi {name}!", "Emma"), "Hi Emma!");
+  assert.equal(fillPlaceholders("Hi {name}, we open {next opening}", { name: null, replyTime: "soon", nextOpening: "tomorrow at 9am" }), "Hi, we open tomorrow at 9am");
+  assert.equal(closedMessage(settings, null, saturday6pm).startsWith("Thanks for your message! "), true);
 });
 
 console.log(`\n${passed} tests passed`);

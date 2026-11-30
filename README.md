@@ -12,7 +12,7 @@ A WhatsApp Cloud API service for a fictional florist, "Petal & Stem, Horsham", w
 - **The assistant steps aside** as soon as the team replies, and can be handed back with one tap
 - **Phone alerts (legacy):** a shop with an alert phone already saved (e.g. the demo shop, from `FLORIST_PHONE`) still gets alerts with a link to the inbox, and can reply by quoting them. Owners can no longer set one: it confused more than it helped now that the shop phone has the WhatsApp Business app
 - **Morning digest, nudges and 24-hour window warnings;** message templates for when the window has closed
-- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (address, website, hours, greeting, quick replies). After the shop replies in a chat, the assistant stays quiet there until someone presses **Hand back to assistant** in the inbox
+- **Admin Console:** on/off switch, how many customers are waiting for a reply and how many customer messages nobody has read, last 30 days, recent enquiries, and a **Shop details** page (address, website, hours, greeting, quick replies). After the shop replies in a chat, the assistant stays quiet there until someone presses **Hand back to assistant** in the inbox
 - **Sign-in without passwords:** emailed sign-in links, invitations for new shops, and an authenticator app for the super-admin
 - **Demo data, deployment files** and a step-by-step `DEPLOY.md`
 

@@ -14,7 +14,7 @@
 import { enquiryAlert, forwardToFlorist } from "./florist.js";
 import { builtInReply, enquiryTypesFor, MAP_BUTTON, mapLink, findEnquiryType, fixedIntent, matchEnquiryType } from "./enquiry-types.js";
 import { parseFlowCompletion } from "./flows.js";
-import { closedMessage, formatOpeningHours, isOpenNow, openMessage, replyWhen } from "./hours.js";
+import { closedMessage, fillName, formatOpeningHours, isOpenNow, openMessage, replyWhen } from "./hours.js";
 import { activeQuestions, answerQuestion, currentStep, readAnswer, reask, startQuestions, thanksMessage } from "./questions.js";
 import { STAFF_REPLY_REASONS } from "./time.js";
 
@@ -80,9 +80,12 @@ function inboxLink(options, waId) {
 
 // After a WhatsApp form (Flow) sent before Flows were removed is submitted.
 function thanksFor(type, greetName, when) {
-  return type === "wedding"
-    ? `Thank you, ${greetName}! We've got your details. If you have any inspiration photos, send them here. One of the team will be in touch ${when}.`
-    : `Thank you, ${greetName}. We've got everything we need for now, and one of the team will be in touch ${when}. If there's anything else, just send it here.`;
+  return fillName(
+    type === "wedding"
+      ? `Thank you, {name}! We've got your details. If you have any inspiration photos, send them here. One of the team will be in touch ${when}.`
+      : `Thank you, {name}. We've got everything we need for now, and one of the team will be in touch ${when}. If there's anything else, just send it here.`,
+    greetName
+  );
 }
 
 // A message while the customer is part-way through an enquiry type's questions.
@@ -108,7 +111,7 @@ function finishQuestions(ctx, enquiryId, { early = false, forward: forwarded = n
   store.setAwaiting(from, null);
   store.setHandover(from, enquiry.type, new Date(now.getTime() + HANDOVER_HOURS * HOUR));
   const thanks = early
-    ? `Thanks, ${greetName}. I've passed this on, and one of the team will be in touch ${when}. Just send anything else here.`
+    ? fillName(`Thanks, {name}. I've passed this on, and one of the team will be in touch ${when}. Just send anything else here.`, greetName)
     : thanksMessage(enquiry, { name: greetName, when });
   const replies = [{ kind: "text", body: thanks }];
   if (options.floristEnabled) {
@@ -196,7 +199,8 @@ export async function handleIncoming({
 }) {
   const greetingGapHours = options.greetingGapHours ?? 12;
   const name = contact?.profile?.name ?? null;
-  const greetName = name ? name.trim().split(/\s+/)[0] : "there";
+  // The customer's first name, or null if not known: messages then leave it out (fillName in hours.js).
+  const greetName = name?.trim() ? name.trim().split(/\s+/)[0] : null;
   const from = message.from;
   const text = message.type === "text" ? message.text.body.trim() : null;
   const choice = choiceFrom(message);

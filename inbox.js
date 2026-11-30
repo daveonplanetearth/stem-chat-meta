@@ -68,6 +68,13 @@ export function waitingCount(store) {
   return new Set(store.openEnquiries().map((e) => e.wa_id).filter(shown)).size;
 }
 
+// How many customer messages nobody from the shop has seen yet (the conversation not opened in the inbox
+// since, nor replied to), across all conversations: each message counts, so a customer who messages
+// again counts again. A DM the assistant answered doesn't make an enquiry, but someone should look.
+export function unreadCount(store, { floristId = "", now = new Date() } = {}) {
+  return conversationList(store, { floristId, now }).reduce((sum, c) => sum + c.unread, 0);
+}
+
 export function conversationList(store, { now = new Date(), floristId = "", days = 30, limit = 100 } = {}) {
   const rows = store.conversationList({ since: new Date(now.getTime() - days * DAY), excludeWaId: floristId, limit });
   return rows.filter((r) => shown(r.wa_id)).map((r) => ({

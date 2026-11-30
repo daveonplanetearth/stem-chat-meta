@@ -14,6 +14,7 @@
 // {address}. mapButton: opening hours' reply has an "Open in Google Maps" button (see mapLink).
 
 import { findPostcodeInText } from "./postcode.js";
+import { fillName } from "./hours.js";
 
 export const LIMITS = {
   types: 10, // WhatsApp's list rows: the whole menu
@@ -113,8 +114,7 @@ export function mapLink(address) {
 // placeholder (30 Nov 2026), before the button: it's dropped, leaving no gap.
 export function builtInReply(type, { open, name, when, hours, address }) {
   const text = (!open && type.replyClosed?.trim()) || type.reply || "";
-  return text
-    .replaceAll("{name}", name)
+  return fillName(text, name)
     .replaceAll("{when}", when)
     .replaceAll("{hours}", hours)
     .replaceAll("{address}", address ?? "")

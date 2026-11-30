@@ -12,6 +12,8 @@
 //   (a photo at a question that asks for photos or ideas counts as the answer)
 // Partial answers are kept on the enquiry, which the inbox shows and the scheduler nudges about.
 
+import { fillName } from "./hours.js";
+
 const DAY = 24 * 60 * 60 * 1000;
 const AWAITING = "questions:";
 // Longer than this, a typed answer is probably the customer telling us everything at once.
@@ -123,5 +125,5 @@ export function reask(store, enquiry, step) {
 // The type's thank-you message for this customer.
 export function thanksMessage(enquiry, { name, when }) {
   const thanks = enquiry.details?.thanks || "Thank you, {name}! One of the team will be in touch {when}.";
-  return thanks.replaceAll("{name}", name).replaceAll("{when}", when);
+  return fillName(thanks, name).replaceAll("{when}", when);
 }

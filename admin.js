@@ -12,7 +12,7 @@ import { DAYS, SECTIONS, detailsComplete, parseMessagesForm, renderDetails } fro
 import { enquiryTypesFor } from "./enquiry-types.js";
 import { enquiryLabel, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
-import { handleInbox, waitingCount } from "./inbox.js";
+import { handleInbox, unreadCount, waitingCount } from "./inbox.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
 import { normaliseWebsite } from "./website.js";
@@ -154,9 +154,7 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
             <button type="submit" class="${status.enabled ? "secondary" : ""}">${status.enabled ? "Turn off" : "Turn on"}</button>
           </form>
           <dl class="rows">
-            <dt>Inbox</dt><dd><a href="/admin/inbox">${
-              status.waiting ? `${status.waiting} waiting for a reply` : "Nothing waiting"
-            }</a></dd>
+            <dt>Inbox</dt><dd><a href="/admin/inbox">${inboxLine(status)}</a></dd>
             <dt>Shop</dt><dd>${esc(shopNow)}</dd>
             ${
               features.whatsapp
@@ -199,6 +197,14 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
     </main>
     ${footer()}`
   );
+}
+
+// The dashboard's Inbox line: customers waiting for a reply (an open enquiry), and customer messages
+// nobody has looked at yet.
+export function inboxLine({ waiting = 0, unread = 0 }) {
+  const unreadText = unread ? `${unread} unread ${unread === 1 ? "message" : "messages"}` : "";
+  if (waiting) return `${waiting} waiting for a reply${unread ? `, ${unreadText}` : ""}`;
+  return unreadText || "Nothing waiting";
 }
 
 // --- Routes ---
@@ -260,6 +266,7 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
           templates: ctx.templates,
           instagram: ctx.instagramUsername ?? null,
           waiting: waitingCount(ctx.store),
+          unread: unreadCount(ctx.store, { floristId: ctx.floristId }),
         },
         account: ctx.account ?? null,
         ...extra,

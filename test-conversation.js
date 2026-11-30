@@ -16,9 +16,9 @@ const tuesday10am = new Date("2026-10-20T09:00:00Z");
 const saturday6pm = new Date("2026-10-24T17:00:00Z");
 
 let counter = 0;
-function makeChat({ allowReset = false, floristEnabled = false } = {}) {
+function makeChat({ allowReset = false, floristEnabled = false, name = "Emma" } = {}) {
   const store = newShopStore();
-  const contact = { profile: { name: "Emma" } };
+  const contact = { profile: { name } };
   const from = "447700900001";
   const options = { allowReset, floristEnabled };
   return {
@@ -66,6 +66,17 @@ await test("first message while closed gets the closed greeting with the menu", 
   assert.equal(reply.kind, "list");
   assert.match(reply.body, /closed right now/);
   assert.match(reply.body, /on Tuesday at 8:30am/);
+});
+
+await test("with no name (an Instagram account without one), the greeting and thanks leave it out", async () => {
+  const closed = await makeChat({ name: null }).say("Hello", saturday6pm);
+  assert.match(closed[0].body, /^Thanks for your message! Petal & Stem is closed/);
+  assert.doesNotMatch(closed[0].body, /there|null|undefined|\{name\}/);
+  assert.ok(closed[0].sections[0].rows.length > 0, "with the menu's options");
+  const open = await makeChat({ name: "  " }).say("Hello", tuesday10am);
+  assert.match(open[0].body, /^Hi! Thanks for messaging/, "a blank name counts as none");
+  const named = await makeChat().say("Hello", saturday6pm);
+  assert.match(named[0].body, /^Thanks for your message, Emma!/);
 });
 
 await test("first message while open gets the open greeting with the menu", async () => {
