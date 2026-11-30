@@ -10,9 +10,15 @@
 //   GET  /admin/posts/<id>                  one post: edit, pause, activity and totals
 //   POST /admin/posts/<id>                  save edits
 //   POST /admin/posts/<id>/pause|resume|cancel|retry
+//   GET  /admin/posts/website-pages?q=…     pages on the shop's website matching what was typed (JSON)
+//   GET  /admin/posts/link-preview?url=…    a page's title and photo, to check a pasted link (JSON)
 //
 // The photo is cropped or padded and made into a JPEG in the browser (a small script), and sent as a
 // data URL in the form; publishing.js checks it again. Everything else works without JavaScript.
+//
+// The link under the DM: if the shop has added its website in Shop details, the florist can search it
+// and tap the right flower (website.js), or paste a link. Pasted links are forgiving (no https://
+// needed), show the page's title and photo to check, and get tracking tags added when saved.
 //
 // ctx (from server.js's adminContextFor): store, getSettings, account, instagramApi (or null),
 // instagramUsername, photoDir, publicUrl, publishSoon().
@@ -34,9 +40,11 @@ import {
 import { adminHeader, esc, footer, page, PRODUCT } from "./layout.js";
 import { savePhoto } from "./publishing.js";
 import { TIME_ZONE } from "./time.js";
+import { findPages, normaliseLink, pagePreview, withTracking } from "./website.js";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
 const MAX_FORM_BYTES = 12 * 1024 * 1024; // an 8 MB photo as a data URL, and the rest
 const PAGE_SIZE = 50;
 
@@ -79,6 +87,18 @@ const STYLE = `
     table.activity td[data-label]::before { content:attr(data-label) ": "; font-weight:700; }
   }
   .muted.small { font-size:13px; }
+  label.sub { font-weight:600; font-size:14px; margin-top:10px; }
+  .page-choices { list-style:none; padding:0; margin:4px 0 8px; display:grid; gap:6px; }
+  .page-choice { display:flex; justify-content:flex-start; gap:10px; align-items:center; width:100%; text-align:left; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:6px 10px; min-height:56px; font:inherit; font-weight:600; cursor:pointer; box-shadow:none; }
+  .page-choice:hover { border-color:var(--accent); }
+  .page-choice[aria-pressed="true"] { border:2px solid var(--accent); background:var(--bg); }
+  .page-choice img, .page-choice .noimg, .link-card img { width:44px; height:44px; object-fit:cover; border-radius:8px; background:var(--line); flex:none; }
+  .page-choice .chosen { margin-left:auto; color:var(--accent); font-size:13px; }
+  .link-card { display:flex; gap:10px; align-items:center; font-size:14px; margin:6px 0; padding:6px 10px; border-radius:12px; background:var(--bg); overflow-wrap:anywhere; }
+  .link-card[hidden] { display:none; }
+  .link-card.bad { background:var(--warn-bg); color:var(--warn); }
+  details.how { font-size:14px; margin:4px 0 8px; }
+  details.how summary { cursor:pointer; color:var(--accent); font-weight:600; }
 `;
 
 const STATE_WORDS = { scheduled: "Scheduled", publishing: "Publishing…", live: "Live", failed: "Failed", cancelled: "Cancelled", removed: "Removed from Instagram" };
@@ -92,6 +112,12 @@ export function toLocalInput(date) {
   const p = Object.fromEntries(londonFormat.formatToParts(new Date(date)).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
+
+// Posts are scheduled on the hour: the time picker offers whole hours (step="3600"), times shown are
+// rounded up to the next hour, and minutes sent anyway are ignored. UK time is a whole number of
+// hours from UTC, so rounding the moment rounds the UK time too.
+export const onTheHour = (date) => new Date(Math.ceil(new Date(date).getTime() / HOUR) * HOUR);
+const hourOnly = (value) => String(value ?? "").replace(/^(\d{4}-\d{2}-\d{2}T\d{2}):\d{2}(:\d{2}(\.\d+)?)?$/, "$1:00");
 
 // A datetime-local value, read as UK time, as a Date (or null).
 export function fromLocalInput(value) {
@@ -115,17 +141,18 @@ const whenText = (date) =>
 
 export function fieldsFromForm(form) {
   const text = (name) => String(form.get(name) ?? "").replace(/\r\n/g, "\n").trim();
+  const link = normaliseLink(form.get("link"));
   return {
     keyword: normaliseKeyword(form.get("keyword")),
     product: text("product"),
     price: text("price").replace(/^£\s*/, ""),
     publicReply: text("publicReply"),
     dmText: text("dmText"),
-    link: text("link"),
+    link: link ? withTracking(link, normaliseKeyword(form.get("keyword"))) : "",
     buttonLabel: text("buttonLabel"),
     caption: text("caption"),
     when: form.get("when") === "later" ? "later" : "now",
-    at: String(form.get("at") ?? ""),
+    at: hourOnly(form.get("at")),
     photo: String(form.get("photo") ?? ""),
   };
 }
@@ -206,7 +233,7 @@ export function renderPostsList({ settings, posts, totals, blocked, notice = nul
 
 // The keyword, product, price, reply, DM and its button: on every form. A new post's form starts with
 // the default link; a saved post without one keeps it empty.
-function keywordFields(f) {
+function keywordFields(f, settings) {
   const link = "link" in f ? f.link ?? "" : DEFAULT_LINK;
   const label = f.buttonLabel || DEFAULT_BUTTON_LABEL;
   return `<label for="keyword">Keyword people comment (one word)</label>
@@ -225,9 +252,32 @@ function keywordFields(f) {
     <p class="muted small">{username} becomes their Instagram name, {product} and {price} what you typed above.</p>
     <label for="buttonLabel">Button under the DM</label>
     <input id="buttonLabel" name="buttonLabel" type="text" maxlength="${LIMITS.buttonLabel}" value="${esc(label)}" placeholder="e.g. Choose your size">
-    <label for="link">Web page the button opens</label>
-    <input id="link" name="link" type="url" maxlength="${LIMITS.link}" value="${esc(link)}" placeholder="https://" inputmode="url">
-    <p class="muted small">e.g. the product on your website. It opens in Instagram's browser. Leave it empty to send the DM without a button.</p>`;
+    ${linkFields(link, settings)}`;
+}
+
+// The web page the button opens: found on the shop's website, or pasted. The finder needs JavaScript,
+// so it starts hidden and the script shows it.
+function linkFields(link, settings) {
+  const website = settings?.website ?? null;
+  const finder = website
+    ? `<label for="link-search">Web page the button opens</label>
+    <div id="link-finder" hidden>
+      <label for="link-search" class="sub">Search your website</label>
+      <input id="link-search" type="text" maxlength="80" placeholder="The flower's name, e.g. Ruby Handtied" autocomplete="off">
+      <p class="muted small" id="link-status" aria-live="polite"></p>
+      <ul class="page-choices" id="link-results"></ul>
+    </div>
+    <label for="link" class="sub">Or paste a link</label>`
+    : `<label for="link">Web page the button opens</label>`;
+  return `${finder}
+    <input id="link" name="link" type="text" maxlength="${LIMITS.link}" value="${esc(link)}" placeholder="e.g. ${esc(website ? website.replace(/^https?:\/\//, "") : "yourwebsite.co.uk")}/your-flower" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="link-card" id="link-card" aria-live="polite" hidden></div>
+    <p class="muted small">It opens in Instagram's browser. Leave it empty to send the DM without a button.${website ? "" : ` Add your website in <a href="/admin/details#about">Shop details</a> and Stem Chat can find the page for you.`}</p>
+    <details class="how">
+      <summary>How do I copy a link?</summary>
+      <p><strong>On a phone:</strong> open the flower's page on your website. Tap the address at the top (or the Share button), then Copy. Come back here, press and hold the box above, and tap Paste.</p>
+      <p><strong>On a computer:</strong> open the flower's page on your website. Click the address at the top, and press Ctrl+C (⌘+C on a Mac). Come back here, click the box above, and press Ctrl+V (⌘+V).</p>
+    </details>`;
 }
 
 function previewPanel({ imageUrl = null } = {}) {
@@ -247,7 +297,7 @@ function previewPanel({ imageUrl = null } = {}) {
 export function renderNewPost({ settings, fields = {}, errors = [], waiting = 0, account = null, shopUsername = "", now = new Date() }) {
   const f = fields;
   const later = f.when === "later";
-  const at = f.at || toLocalInput(new Date(now.getTime() + DAY));
+  const at = f.at || toLocalInput(onTheHour(now.getTime() + DAY));
   return shell({
     settings,
     title: "New post",
@@ -274,12 +324,12 @@ export function renderNewPost({ settings, fields = {}, errors = [], waiting = 0,
           <textarea id="caption" name="caption" rows="5" maxlength="${LIMITS.caption}" placeholder="e.g. Our new Ruby Handtied. Comment RUBY for prices and sizes!">${esc(f.caption ?? "")}</textarea>
 
           <h2>Keyword</h2>
-          ${keywordFields(f)}
+          ${keywordFields(f, settings)}
 
           <h2>When</h2>
           <label class="check"><input type="radio" name="when" value="now"${later ? "" : " checked"}> Publish now</label>
           <label class="check"><input type="radio" name="when" value="later"${later ? " checked" : ""}> Schedule for</label>
-          <input id="at" name="at" type="datetime-local" value="${esc(at)}" aria-label="Date and time to publish (UK time)">
+          <input id="at" name="at" type="datetime-local" step="3600" value="${esc(at)}" aria-label="Date and time to publish (UK time)">
           <p><button type="submit" id="publish">Publish</button> <a href="/admin/posts">Cancel</a></p>
         </form>
         ${previewPanel()}
@@ -328,7 +378,7 @@ export function renderExistingForm({ settings, media, fields = {}, errors = [], 
       ${errorsHtml(errors)}
       <div class="editor">
         <form method="post" action="/admin/posts/existing/${esc(media.id)}" id="editor" class="card">
-          ${keywordFields(fields)}
+          ${keywordFields(fields, settings)}
           <p><button type="submit">Save</button> <a href="/admin/posts">Cancel</a></p>
         </form>
         ${previewPanel({ imageUrl: img })}
@@ -387,7 +437,7 @@ export function renderPost({ settings, post, totals, matches, offset = 0, fields
           <div><strong>${t.replies}</strong>public replies</div>
           <div><strong>${t.dms}</strong>DMs sent</div>
         </div>
-        ${post.permalink ? `<p><a href="${esc(post.permalink)}" target="_blank" rel="noopener">See it on Instagram</a></p>` : ""}
+        ${post.permalink && post.state !== "removed" ? `<p><a href="${esc(post.permalink)}" target="_blank" rel="noopener">See it on Instagram</a></p>` : ""}
         <p style="display:flex;gap:8px;flex-wrap:wrap">${buttons}</p>
       </section>
       <div class="editor">
@@ -398,10 +448,10 @@ export function renderPost({ settings, post, totals, matches, offset = 0, fields
               ? `<label for="caption">Caption</label>
                  <textarea id="caption" name="caption" rows="5" maxlength="${LIMITS.caption}">${esc(f.caption ?? "")}</textarea>
                  <label for="at">Publish at (UK time)</label>
-                 <input id="at" name="at" type="datetime-local" value="${esc(fields?.at ?? toLocalInput(post.scheduledAt))}">`
+                 <input id="at" name="at" type="datetime-local" step="3600" value="${esc(fields?.at ?? toLocalInput(onTheHour(post.scheduledAt)))}">`
               : `<p class="muted small">Instagram doesn't let apps change a post's photo or caption once it's published. Changes here apply to comments from now on.</p>`
           }
-          ${keywordFields(f)}
+          ${keywordFields(f, settings)}
           <p><button type="submit">Save</button></p>
         </form>
         ${previewPanel({ imageUrl: post.thumbnailUrl ?? (post.photoPath ? `/admin/posts/${post.id}/photo` : null) })}
@@ -456,6 +506,95 @@ function script(shopUsername, { photo = false, caption = null } = {}) {
   form.addEventListener("input", draw);
   form.addEventListener("change", draw);
   draw();
+
+  // The web page the button opens: search the shop's website, or check a pasted link.
+  var link = form.elements.link;
+  var card = document.getElementById("link-card");
+  function bare(address) { return String(address || "").trim().split("?")[0].split("#")[0].replace(/^https?:[/][/]/i, "").replace(/^www[.]/i, "").replace(/[/]$/, "").toLowerCase(); }
+  function later(fn, ms) { var t = null; return function () { clearTimeout(t); t = setTimeout(fn, ms); }; }
+  function getJson(address, done) {
+    fetch(address, { credentials: "same-origin", headers: { accept: "application/json" } })
+      .then(function (r) { return r.json(); })
+      .then(done, function () { done({ error: "Stem Chat couldn't reach your website just now." }); });
+  }
+  function picture(src) {
+    if (!src) { var none = document.createElement("span"); none.className = "noimg"; return none; }
+    var img = document.createElement("img");
+    img.src = src; img.alt = ""; img.referrerPolicy = "no-referrer"; img.loading = "lazy";
+    return img;
+  }
+  var checked = null;
+  function checkLink() {
+    if (!link || !card) return;
+    var value = link.value.trim();
+    if (!value) { card.hidden = true; checked = null; return; }
+    if (value === checked) return;
+    checked = value;
+    card.hidden = false; card.className = "link-card"; card.textContent = "Checking the link…";
+    getJson("/admin/posts/link-preview?url=" + encodeURIComponent(value), function (page) {
+      if (link.value.trim() !== value) return;
+      card.textContent = "";
+      if (page.error) { card.className = "link-card bad"; card.textContent = page.error; return; }
+      card.appendChild(picture(page.image));
+      var words = document.createElement("span");
+      words.textContent = "The button opens: " + page.title;
+      card.appendChild(words);
+    });
+  }
+  if (link) {
+    link.addEventListener("input", later(checkLink, 700));
+    link.addEventListener("change", checkLink);
+    checkLink();
+  }
+
+  var finder = document.getElementById("link-finder");
+  if (finder && link) {
+    finder.hidden = false;
+    var search = document.getElementById("link-search");
+    var linkStatus = document.getElementById("link-status");
+    var results = document.getElementById("link-results");
+    var ownSearch = false;
+    var asked = null;
+    function mark() {
+      results.querySelectorAll("button").forEach(function (b) {
+        var on = bare(b.dataset.url) === bare(link.value);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        var tick = b.querySelector(".chosen"); if (tick) tick.hidden = !on;
+      });
+    }
+    function find() {
+      var q = search.value.trim();
+      if (q === asked) return;
+      asked = q;
+      results.textContent = "";
+      if (!q) { linkStatus.textContent = "Type the flower's name, and Stem Chat will look for it on your website."; return; }
+      linkStatus.textContent = "Looking on your website…";
+      getJson("/admin/posts/website-pages?q=" + encodeURIComponent(q), function (reply) {
+        if (search.value.trim() !== q) return;
+        if (reply.error) { linkStatus.textContent = reply.error + " You can paste a link instead."; return; }
+        if (!reply.pages.length) { linkStatus.textContent = "Nothing on your website matches \u201c" + q + "\u201d. Try other words, or paste a link below."; return; }
+        linkStatus.textContent = "Is it one of these? Tap the right one.";
+        reply.pages.forEach(function (page) {
+          var li = document.createElement("li");
+          var b = document.createElement("button");
+          b.type = "button"; b.className = "page-choice"; b.dataset.url = page.url;
+          b.appendChild(picture(page.image));
+          var words = document.createElement("span"); words.textContent = page.title; b.appendChild(words);
+          var tick = document.createElement("span"); tick.className = "chosen"; tick.textContent = "\u2713 Chosen"; b.appendChild(tick);
+          b.addEventListener("click", function () { link.value = page.url; mark(); draw(); checkLink(); });
+          li.appendChild(b); results.appendChild(li);
+        });
+        mark();
+      });
+    }
+    search.addEventListener("input", function () { ownSearch = search.value.trim() !== ""; });
+    search.addEventListener("input", later(find, 400));
+    var product = form.elements.product;
+    function fromProduct() { if (!ownSearch && product) { search.value = product.value; find(); } }
+    if (product) product.addEventListener("input", later(fromProduct, 500));
+    link.addEventListener("input", mark);
+    fromProduct();
+  }
 
   if (!cfg.photo) return;
   var file = document.getElementById("file");
@@ -550,6 +689,25 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
     }
     res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" });
     fs.createReadStream(file).pipe(res);
+    return true;
+  }
+
+  // The link finder (website.js): JSON for the post form's script.
+  if ((p === "/admin/posts/website-pages" || p === "/admin/posts/link-preview") && req.method === "GET") {
+    const json = (status, body) => send(status, JSON.stringify(body), { "Content-Type": "application/json; charset=utf-8" });
+    const web = { fetch: ctx.fetch ?? globalThis.fetch, ...(ctx.lookup ? { lookup: ctx.lookup } : {}) };
+    if (p === "/admin/posts/website-pages") {
+      if (!settings.website) {
+        json(400, { error: "Add your website in Shop details first." });
+        return true;
+      }
+      const found = await findPages(settings.website, String(url.searchParams.get("q") ?? "").slice(0, 80), web);
+      json(200, found.ok ? { pages: found.pages } : { error: found.error });
+      return true;
+    }
+    const address = normaliseLink(url.searchParams.get("url")).slice(0, LIMITS.link);
+    const preview = address ? await pagePreview(address, web) : { ok: false, error: "No link." };
+    json(200, preview.ok ? { title: preview.title, image: preview.image } : { error: `${preview.error} Check the link, or choose the page again.` });
     return true;
   }
 

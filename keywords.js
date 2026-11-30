@@ -285,6 +285,19 @@ export const createCommentPollState = () => ({ seen: new Map(), last: new Map() 
 // Comments and their replies, as one list.
 export const flattenComments = (comments = []) => comments.flatMap((c) => [c, ...(c.replies?.data ?? [])]);
 
+// Whether a failed comments check means the post was deleted on Instagram. Meta says "does not exist"
+// (code 100, subcode 33) both for a deleted post and for one the token can't see, so it's only taken
+// as deleted if the post itself can't be read either while the account's own posts can (the token and
+// permissions are fine). A deleted post is marked removed and no longer checked.
+export async function deletedOnInstagram(api, post, reply) {
+  const missing = (r) => Number(r?.code) === 100 && (Number(r?.subcode) === 33 || /does not exist/i.test(String(r?.error ?? "")));
+  if (!missing(reply)) return false;
+  const media = await api.client.media(post.igMediaId, api.token);
+  if (media.ok || !missing(media)) return false;
+  const account = await api.client.recentMedia(api.igUserId, api.token, 1);
+  return Boolean(account.ok);
+}
+
 // state (createCommentPollState): checks each post only when due; without it, every post every time.
 // fast: COMMENT_POLL_SECONDS in milliseconds. usage: createUsageMonitor.
 export async function pollComments({ database, shopFor, now = () => new Date(), state = null, fast = 30 * 1000, usage = null }) {
@@ -308,6 +321,11 @@ export async function pollComments({ database, shopFor, now = () => new Date(), 
     checked++;
     const reply = await api.client.comments(post.igMediaId, api.token);
     if (!reply.ok) {
+      if (await deletedOnInstagram(api, post, reply)) {
+        shop.store.posts.updatePost(post.id, { state: "removed" }, now());
+        console.log(`Post ${post.id} (shop ${post.shopId}) was deleted on Instagram: marked as removed, no longer checked`);
+        continue;
+      }
       console.warn(`Couldn't check comments on post ${post.id} (shop ${post.shopId}): ${reply.error}`);
       usage?.throttled(reply, api.igUserId);
       continue;

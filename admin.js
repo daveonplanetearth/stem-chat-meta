@@ -15,6 +15,7 @@ import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
 import { handleInbox, waitingCount } from "./inbox.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
+import { normaliseWebsite } from "./website.js";
 
 // The dashboard's bars: the shop's enquiry types that ask questions, then talking to the florist (by the
 // shop's name for it) and other messages. Delivery and opening hours don't make enquiries.
@@ -44,6 +45,14 @@ export function parseSettingsForm(form, current) {
   // The address can be on several lines: each is tidied, and empty ones dropped.
   form.set("collectionAddress", String(form.get("collectionAddress") ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join("\n"));
   settings.collectionAddress = text("collectionAddress", "Address", 200);
+  // The website: optional, kept as its origin ("https://www.flowerscrawley.co.uk"), for finding pages
+  // to link posts to (website.js).
+  if (form.has("website")) {
+    const typed = String(form.get("website")).trim();
+    const website = normaliseWebsite(typed);
+    if (typed && !website) errors.push("Your website should look like yourshop.co.uk.");
+    else settings.website = website;
+  }
 
   const time = /^([01]\d|2[0-3]):[0-5]\d$/;
   const openingHours = {};

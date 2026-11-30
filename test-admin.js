@@ -52,6 +52,9 @@ await test("settings form: valid input is saved, closed days follow the hours", 
   const lines = parseSettingsForm(validForm({ collectionAddress: " 12 West Street \r\n\r\n Horsham\r\nRH12 1EE " }), settings).settings;
   assert.equal(lines.collectionAddress, "12 West Street\nHorsham\nRH12 1EE", "an address on several lines, tidied");
   assert.match(parseSettingsForm(validForm({ collectionAddress: "x".repeat(201) }), settings).errors.join(), /Address is too long \(max 200/);
+  assert.equal(parseSettingsForm(validForm({ website: " flowerscrawley.co.uk/about-us.htm " }), settings).settings.website, "https://flowerscrawley.co.uk", "the website, kept as its address's start");
+  assert.equal(parseSettingsForm(validForm({ website: "" }), { ...settings, website: "https://a.co.uk" }).settings.website, null, "emptied: taken off");
+  assert.match(parseSettingsForm(validForm({ website: "my shop" }), settings).errors.join(), /should look like yourshop\.co\.uk/);
 });
 
 await test("settings form: catches mistakes", () => {

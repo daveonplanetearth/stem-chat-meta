@@ -27,7 +27,7 @@ import {
   wordsOf,
 } from "./keywords.js";
 import { WEBHOOK_KEYS, createUsageMonitor } from "./meta-usage.js";
-import { fromLocalInput, handlePosts, photoFromDataUrl, toLocalInput } from "./posts-page.js";
+import { fromLocalInput, handlePosts, onTheHour, photoFromDataUrl, toLocalInput } from "./posts-page.js";
 import { deleteOldPhotos, publishDue, publishPost, savePhoto, servePhoto } from "./publishing.js";
 import { openShop } from "./shop-context.js";
 import { openDatabase } from "./store.js";
@@ -288,6 +288,36 @@ await test("checking posts' comments finds matches in comments and replies, once
   assert.deepEqual(await pollComments({ database, shopFor, now: () => NOW }), { checked: 0, matched: 0 }, "paused posts aren't checked");
 });
 
+await test("a post deleted on Instagram is marked removed and no longer checked; a permissions problem isn't", async () => {
+  const gone = () => no("Unsupported get request. Object with ID '18092143958276988' does not exist, cannot be loaded due to missing permissions, or does not support this operation", 100, { subcode: 33 });
+  const deleted = fakeClient({ comments: gone, media: gone });
+  const a = shopWithInstagram({ client: deleted });
+  const postA = livePost(a.posts);
+  assert.deepEqual(await pollComments({ database: a.database, shopFor: a.shopFor, now: () => NOW }), { checked: 1, matched: 0 });
+  assert.equal(a.posts.getPost(postA).state, "removed");
+  assert.equal(a.posts.postWithKeyword("RUBY"), null, "its keyword is free again");
+  assert.deepEqual(await pollComments({ database: a.database, shopFor: a.shopFor, now: () => NOW }), { checked: 0, matched: 0 }, "not checked again");
+
+  // The same answer when the account itself can't be read: the token or permissions, not the post.
+  const noAccess = fakeClient({ comments: gone, media: gone, recentMedia: () => no("Unsupported get request", 100, { subcode: 33 }) });
+  const b = shopWithInstagram({ client: noAccess });
+  const postB = livePost(b.posts);
+  await pollComments({ database: b.database, shopFor: b.shopFor, now: () => NOW });
+  assert.equal(b.posts.getPost(postB).state, "live");
+  // The post itself still readable, or some other error: left alone.
+  const readable = fakeClient({ comments: gone });
+  const c = shopWithInstagram({ client: readable });
+  const postC = livePost(c.posts);
+  await pollComments({ database: c.database, shopFor: c.shopFor, now: () => NOW });
+  assert.equal(c.posts.getPost(postC).state, "live");
+  const busy = fakeClient({ comments: () => no("Please retry", 2), media: gone });
+  const d = shopWithInstagram({ client: busy });
+  const postD = livePost(d.posts);
+  await pollComments({ database: d.database, shopFor: d.shopFor, now: () => NOW });
+  assert.equal(d.posts.getPost(postD).state, "live");
+  assert.equal(busy.named("media").length, 0, "only a 'does not exist' answer is looked into");
+});
+
 await test("checking comments within Meta's limits: fast for a new post, less for older ones, a safety net with working webhooks, fast again if they miss one, never while paused", async () => {
   const comments = [];
   const client = fakeClient({ comments: () => ok({ data: comments }) });
@@ -417,7 +447,7 @@ function harness(setup) {
     const handled = await handlePosts({ req: { method, headers: {} }, res: {}, url: new URL(`http://x${p}`), readBody: async () => Buffer.from(body), ctx, send, redirect, now: () => NOW });
     return { handled, ...out };
   }
-  return { go, dir, published: () => published };
+  return { go, dir, ctx, published: () => published };
 }
 
 await test("the Posts tab: in the nav, the list with totals, and asking to reconnect without the new permissions", async () => {
@@ -444,7 +474,7 @@ await test("a new post: refused with the typing kept, then scheduled or publishe
   const h = harness(setup);
   const blank = (await h.go("GET", "/admin/posts/new")).html;
   assert.match(blank, /New post[\s\S]*name="caption"[\s\S]*id="pv-dm"[\s\S]*id="pv-button"/);
-  assert.ok(blank.includes(`name="link" type="url" maxlength="1000" value="${DEFAULT_LINK.replace(/&/g, "&amp;")}"`), "a new post starts with the default link");
+  assert.ok(blank.includes(`name="link" type="text" maxlength="1000" value="${DEFAULT_LINK.replace(/&/g, "&amp;")}"`), "a new post starts with the default link");
   assert.match(blank, /name="buttonLabel"[^>]*value="Choose your size"/);
   const photo = `data:image/jpeg;base64,${fakeJpeg(1080, 1350).toString("base64")}`;
   const form = { photo, caption: "Our new Ruby Handtied. Comment RUBY!", keyword: "ruby", product: "Ruby Handtied", price: "£80", publicReply: DEFAULT_PUBLIC_REPLY, dmText: DEFAULT_DM, when: "now" };
@@ -464,8 +494,10 @@ await test("a new post: refused with the typing kept, then scheduled or publishe
   assert.deepEqual([post.link, post.buttonLabel], [null, null], "no link given: no button");
   assert.ok(fs.existsSync(path.join(h.dir, post.photoPath)));
   assert.equal(h.published(), 1);
-  const bad2 = await h.go("POST", "/admin/posts/new", { ...form, keyword: "LILY", link: "flowerscrawley.co.uk", buttonLabel: "Order" });
+  const bad2 = await h.go("POST", "/admin/posts/new", { ...form, keyword: "LILY", link: "not a link", buttonLabel: "Order" });
   assert.match(bad2.html, /must be a web address/);
+  await h.go("POST", "/admin/posts/new", { ...form, keyword: "TULIP", link: " flowerscrawley.co.uk/tulips.htm ", buttonLabel: "Order" });
+  assert.equal(setup.posts.postWithKeyword("TULIP").link, "https://flowerscrawley.co.uk/tulips.htm?utm_source=instagram&utm_medium=stemchat&utm_campaign=tulip", "a link without https:// is fine, and gets tracking tags");
   await h.go("POST", "/admin/posts/new", { ...form, keyword: "LILY", link: DEFAULT_LINK, buttonLabel: "Order" });
   assert.deepEqual([setup.posts.postWithKeyword("LILY").link, setup.posts.postWithKeyword("LILY").buttonLabel], [DEFAULT_LINK, "Order"]);
 
@@ -474,7 +506,11 @@ await test("a new post: refused with the typing kept, then scheduled or publishe
   const at = "2026-12-01T09:30";
   const later = await h.go("POST", "/admin/posts/new", { ...form, keyword: "PEONY", when: "later", at });
   assert.equal(later.status, 303);
-  assert.equal(setup.posts.postWithKeyword("PEONY").scheduledAt, "2026-12-01T09:30:00.000Z", "UK time (GMT in December)");
+  assert.equal(setup.posts.postWithKeyword("PEONY").scheduledAt, "2026-12-01T09:00:00.000Z", "UK time (GMT in December), on the hour: minutes sent anyway are ignored");
+  assert.match(blank, /name="at" type="datetime-local" step="3600" value="2026-11-26T12:00"/, "hourly, starting a day ahead");
+  assert.equal(onTheHour(new Date("2026-11-25T12:00:00Z")).toISOString(), "2026-11-25T12:00:00.000Z");
+  assert.equal(onTheHour(new Date("2026-11-25T12:00:01Z")).toISOString(), "2026-11-25T13:00:00.000Z");
+  assert.equal(toLocalInput(onTheHour(new Date("2026-06-01T08:20:00Z"))), "2026-06-01T10:00", "rounded up, shown in BST");
   assert.equal(fromLocalInput("2026-06-01T09:30").toISOString(), "2026-06-01T08:30:00.000Z", "BST in June");
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
@@ -498,12 +534,48 @@ await test("a keyword on a post published in the Instagram app; editing, pausing
 
   await h.go("POST", `/admin/posts/${post.id}`, { keyword: "PEONIES", product: "Peony bouquet", price: "70", publicReply: "@{username} Check your DMs", dmText: DEFAULT_DM });
   assert.deepEqual([setup.posts.getPost(post.id).keyword, setup.posts.getPost(post.id).price], ["PEONIES", "70"]);
-  assert.match((await h.go("GET", `/admin/posts/${post.id}`)).html, /name="link" type="url" maxlength="1000" value=""/, "a saved post without a link stays without one");
+  assert.match((await h.go("GET", `/admin/posts/${post.id}`)).html, /name="link" type="text" maxlength="1000" value=""/, "a saved post without a link stays without one");
   await h.go("POST", `/admin/posts/${post.id}/pause`);
   assert.equal(setup.posts.getPost(post.id).paused, true);
   assert.equal(setup.posts.postWithKeyword("PEONIES"), null, "a paused post's keyword is free");
   await h.go("POST", `/admin/posts/${post.id}/resume`);
   assert.equal(setup.posts.getPost(post.id).paused, false);
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+await test("the post form's link finder: search the shop's website, check a pasted link", async () => {
+  const setup = shopWithInstagram();
+  const h = harness(setup);
+  const site = "https://www.example-florist.co.uk";
+  const pages = { "/robots.txt": "User-agent: *\nSitemap: https://www.example-florist.co.uk/sitemap.xml",
+    "/sitemap.xml": `<urlset><url><loc>${site}/</loc></url><url><loc>${site}/design-1/the-ruby--handtied.htm</loc></url><url><loc>${site}/design-2/pearl-handtied.htm</loc></url></urlset>`,
+    "/design-1/the-ruby--handtied.htm": `<title>The Ruby Handtied – buy online</title><meta property="og:image" content="/upload/ruby.jpg"/>` };
+  h.ctx.fetch = async (address) => {
+    const body = pages[new URL(address).pathname];
+    return body ? new Response(body, { status: 200 }) : new Response("", { status: 404 });
+  };
+  h.ctx.lookup = async () => [{ address: "203.0.113.7", family: 4 }];
+
+  const without = (await h.go("GET", "/admin/posts/new")).html;
+  assert.doesNotMatch(without, /id="link-finder"/);
+  assert.match(without, /Add your website in <a href="\/admin\/details#about">Shop details<\/a>/);
+  assert.match(without, /How do I copy a link\?/);
+  assert.equal((await h.go("GET", "/admin/posts/website-pages?q=ruby")).status, 400);
+
+  settings.website = site;
+  try {
+    const form = (await h.go("GET", "/admin/posts/new")).html;
+    assert.match(form, /id="link-finder" hidden[\s\S]*Search your website[\s\S]*Or paste a link[\s\S]*name="link" type="text"/);
+    const found = JSON.parse((await h.go("GET", "/admin/posts/website-pages?q=Ruby%20Handtied")).html);
+    assert.deepEqual(found.pages[0], { url: `${site}/design-1/the-ruby--handtied.htm`, title: "The Ruby Handtied", image: `${site}/upload/ruby.jpg` });
+    assert.deepEqual(found.pages[1], { url: `${site}/design-2/pearl-handtied.htm`, title: "Pearl Handtied", image: null }, "a page that can't be read is titled from its address");
+    const preview = JSON.parse((await h.go("GET", `/admin/posts/link-preview?url=${encodeURIComponent("www.example-florist.co.uk/design-1/the-ruby--handtied.htm")}`)).html);
+    assert.equal(preview.title, "The Ruby Handtied");
+    const missing = JSON.parse((await h.go("GET", `/admin/posts/link-preview?url=${encodeURIComponent(`${site}/nope.htm`)}`)).html);
+    assert.match(missing.error, /couldn't open that page \(the website answered 404\)\. Check the link/);
+  } finally {
+    delete settings.website;
+  }
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 

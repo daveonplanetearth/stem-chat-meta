@@ -1,6 +1,6 @@
 // The Shop details page at /admin/details (W2): everything the assistant needs to know about the
 // shop, in sections that each save on their own, so an owner can fill it in a bit at a time.
-//   about     name, address and opening hours (parseSettingsForm in admin.js)
+//   about     name, address, website and opening hours (parseSettingsForm in admin.js)
 //   messages  greeting, whether it says if you're open and when you'll reply, the shop's own words for
 //             that when open and when closed, a preview of the greeting, and the inbox's quick replies
 // The bouquets and "quiet time after you reply" sections were taken off (30 Nov 2026): bouquets were
@@ -76,6 +76,9 @@ function aboutSection(s) {
         <p class="muted small">Include the postcode, and the assistant can send customers a Google Maps link.</p>
       </div>
     </div>
+    <label for="website">Your website (optional)</label>
+    <input id="website" name="website" type="text" value="${esc(s.website ? s.website.replace(/^https?:\/\//, "") : "")}" maxlength="100" placeholder="e.g. yourshop.co.uk" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false">
+    <p class="muted small">With your website here, you can find a flower's page by its name when you add a link to a post.</p>
     <label>Opening hours</label>
     <p class="muted small">The assistant uses these to tell customers whether you're open, and when you'll reply if
       you're closed (e.g. "when we open tomorrow at 8:30am"). They're also what it sends when someone asks for your
