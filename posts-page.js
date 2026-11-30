@@ -34,6 +34,7 @@ import {
   DEFAULT_PUBLIC_REPLY,
   LIMITS,
   SKIP_REASONS,
+  captionWithKeyword,
   checkPostFields,
   normaliseKeyword,
 } from "./keywords.js";
@@ -482,10 +483,23 @@ function script(shopUsername, { photo = false, caption = null } = {}) {
   function fill(text) {
     return text.replace(/\\{username\\}/g, "customer").replace(/\\{product\\}/g, val("product").trim() || "{product}").replace(/\\{price\\}/g, val("price").trim().replace(/^£\\s*/, "") || "{price}");
   }
+  // The same as captionAsksFor and captionWithKeyword in keywords.js.
+  function words(text) { return String(text || "").toUpperCase().match(/[\\p{L}\\p{N}]+/gu) || []; }
+  function asks(text, k) { var w = words(text); return w.indexOf(k) >= 0 && w.some(function (x) { return x.indexOf("COMMENT") === 0; }); }
+  function line(k) { return "Comment " + k + " for more info 💬"; }
+  function withKeyword(text, k) {
+    text = String(text || "").replace(/\\s+$/, "");
+    if (!/^[\\p{L}\\p{N}]+$/u.test(k) || asks(text, k)) return text;
+    var tags = text.match(/(?:^|\\n\\s*\\n)((?:[ \\t]*#[\\p{L}\\p{N}_]+[ \\t]*\\n?)+)$/u);
+    if (tags) return [text.slice(0, tags.index).replace(/\\s+$/, ""), line(k), tags[1].trim()].filter(Boolean).join("\\n\\n");
+    return text ? text + "\\n\\n" + line(k) : line(k);
+  }
   function draw() {
     var keyword = val("keyword").trim().toUpperCase();
+    var editable = cfg.caption === null && Boolean(form.elements.caption);
     var caption = cfg.caption === null ? val("caption") : cfg.caption;
-    set("pv-caption", caption ? cfg.shop + " " + caption : cfg.shop);
+    var shown = editable ? withKeyword(caption, keyword) : caption;
+    set("pv-caption", shown ? cfg.shop + " " + shown : cfg.shop);
     set("pv-comment", (keyword ? keyword.charAt(0) + keyword.slice(1).toLowerCase() : "…") + " 😍");
     set("pv-shop", cfg.shop);
     set("pv-reply", fill(val("publicReply")));
@@ -497,10 +511,12 @@ function script(shopUsername, { photo = false, caption = null } = {}) {
     }
     var hint = document.getElementById("keyword-hint");
     if (hint) {
-      var words = (caption.toUpperCase().match(/[\\p{L}\\p{N}]+/gu) || []);
-      var show = keyword && caption !== null && cfg.caption === null && form.elements.caption && words.indexOf(keyword) === -1;
-      hint.hidden = !show;
-      hint.textContent = show ? "Your caption doesn't tell people to comment " + keyword + "." : "";
+      var valid = /^[\\p{L}\\p{N}]+$/u.test(keyword);
+      var missing = valid && caption !== null && !asks(caption, keyword);
+      hint.hidden = !missing;
+      hint.textContent = !missing ? ""
+        : editable ? "Your caption doesn't ask people to comment " + keyword + ", so we'll add “" + line(keyword) + "”. Write your own in the caption if you prefer."
+        : "This post's caption doesn't ask people to comment " + keyword + ". Instagram doesn't let apps change a published caption: add it in the Instagram app.";
     }
   }
   form.addEventListener("input", draw);
@@ -728,6 +744,7 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
       return true;
     }
     const f = fieldsFromForm(form);
+    f.caption = captionWithKeyword(f.caption, f.keyword);
     const errors = checkPostFields(f, { takenBy: takenBy(null), withCaption: true });
     const photo = photoFromDataUrl(f.photo);
     const checked = checkPhoto(photo);
@@ -853,6 +870,7 @@ export async function handlePosts({ req, res, url, readBody, ctx, send, redirect
     const form = await readForm();
     const f = fieldsFromForm(form ?? new URLSearchParams());
     const scheduled = post.state === "scheduled";
+    if (scheduled) f.caption = captionWithKeyword(f.caption, f.keyword);
     const errors = checkPostFields(f, { takenBy: takenBy(post.id), withCaption: scheduled });
     let scheduledAt = null;
     if (scheduled) {

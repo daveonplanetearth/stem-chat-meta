@@ -16,6 +16,7 @@ import {
   DEFAULT_DM,
   DEFAULT_LINK,
   DEFAULT_PUBLIC_REPLY,
+  captionWithKeyword,
   checkPostFields,
   commentMatches,
   createCommentPollState,
@@ -107,6 +108,19 @@ async function test(name, fn) {
   passed++;
   console.log(`ok - ${name}`);
 }
+
+await test("a new post's caption asks for the keyword: a line is added if it doesn't, before any hashtags", () => {
+  assert.equal(captionWithKeyword("Our new Ruby Handtied", "ruby"), "Our new Ruby Handtied\n\nComment RUBY for more info 💬", "naming the product isn't asking");
+  assert.equal(captionWithKeyword("Our new Ruby Handtied. Comment RUBY!", "RUBY"), "Our new Ruby Handtied. Comment RUBY!");
+  assert.equal(captionWithKeyword("Drop ruby in the comments 👇", "RUBY"), "Drop ruby in the comments 👇");
+  assert.equal(captionWithKeyword("Lovely peonies\n\n#flowers #crawley", "peony"), "Lovely peonies\n\nComment PEONY for more info 💬\n\n#flowers #crawley");
+  assert.equal(captionWithKeyword("#flowers #crawley", "peony"), "Comment PEONY for more info 💬\n\n#flowers #crawley");
+  assert.equal(captionWithKeyword("Peonies are back ", "peony"), "Peonies are back\n\nComment PEONY for more info 💬");
+  assert.equal(captionWithKeyword("", "ruby"), "Comment RUBY for more info 💬");
+  assert.equal(captionWithKeyword("Text", "two words"), "Text", "not a keyword: left for the checks to refuse");
+  const once = captionWithKeyword("Our new Ruby", "ruby");
+  assert.equal(captionWithKeyword(once, "ruby"), once, "never added twice");
+});
 
 await test("a comment matches when it has the keyword as a word, ignoring case, punctuation and emoji", () => {
   for (const text of ["ruby", "Ruby!!", "RUBY 😍", "ruby, how much?", "Love it #ruby", "😍RUBY😍", "@shop ruby please"]) assert.ok(commentMatches(text, "RUBY"), text);
@@ -506,6 +520,9 @@ await test("a new post: refused with the typing kept, then scheduled or publishe
   const at = "2026-12-01T09:30";
   const later = await h.go("POST", "/admin/posts/new", { ...form, keyword: "PEONY", when: "later", at });
   assert.equal(later.status, 303);
+  assert.equal(setup.posts.postWithKeyword("PEONY").caption, "Our new Ruby Handtied. Comment RUBY!\n\nComment PEONY for more info 💬", "the caption asks for its own keyword");
+  assert.equal(setup.posts.postWithKeyword("RUBY").caption, form.caption, "already asking: unchanged");
+  assert.match(blank, /id="keyword-hint" hidden/);
   assert.equal(setup.posts.postWithKeyword("PEONY").scheduledAt, "2026-12-01T09:00:00.000Z", "UK time (GMT in December), on the hour: minutes sent anyway are ignored");
   assert.match(blank, /name="at" type="datetime-local" step="3600" value="2026-11-26T12:00"/, "hourly, starting a day ahead");
   assert.equal(onTheHour(new Date("2026-11-25T12:00:00Z")).toISOString(), "2026-11-25T12:00:00.000Z");

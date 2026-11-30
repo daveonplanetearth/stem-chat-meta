@@ -47,6 +47,25 @@ export function commentMatches(text, keyword) {
   return Boolean(k) && wordsOf(text).includes(k);
 }
 
+// A new post's caption tells people what to comment: if it doesn't have the keyword as a word, a line
+// is added, before any hashtags at the end ("…\n\nComment RUBY for more info 💬\n\n#flowers").
+// The post form's preview does the same (posts-page.js), so the florist sees it before publishing.
+// Whether the caption already asks for the keyword: it has the keyword and "comment" (or "comments") as
+// words. Just naming the product ("Our new Ruby Handtied") doesn't tell people to comment RUBY.
+export const captionAsksFor = (caption, keyword) => {
+  const words = wordsOf(caption);
+  return words.includes(normaliseKeyword(keyword)) && words.some((w) => w.startsWith("COMMENT"));
+};
+export const keywordLine = (keyword) => `Comment ${normaliseKeyword(keyword)} for more info 💬`;
+export function captionWithKeyword(caption, keyword) {
+  const k = normaliseKeyword(keyword);
+  const text = String(caption ?? "").trimEnd();
+  if (!/^[\p{L}\p{N}]+$/u.test(k) || captionAsksFor(text, k)) return text;
+  const tags = text.match(/(?:^|\n\s*\n)((?:[ \t]*#[\p{L}\p{N}_]+[ \t]*\n?)+)$/u);
+  if (tags) return [text.slice(0, tags.index).trimEnd(), keywordLine(k), tags[1].trim()].filter(Boolean).join("\n\n");
+  return text ? `${text}\n\n${keywordLine(k)}` : keywordLine(k);
+}
+
 // Fills {username}, {product} and {price}. A username is given without its @ (the text supplies it).
 export function fillPlaceholders(text, { username = "", product = "", price = "" } = {}) {
   const values = { username: String(username ?? "").replace(/^@/, ""), product: product ?? "", price: price ?? "" };
