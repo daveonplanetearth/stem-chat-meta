@@ -29,9 +29,7 @@ function formFrom(values) {
 function validForm(overrides = {}) {
   const values = {
     shopName: "Petal & Stem",
-    town: "Horsham",
     collectionAddress: "1 Example Lane, Horsham",
-    usualReplyTime: "within an hour",
     closed_Monday: "on",
     closed_Sunday: "on",
   };
@@ -46,12 +44,14 @@ await test("settings form: valid input is saved, closed days follow the hours", 
   const before = structuredClone(settings);
   const { settings: updated, errors } = parseSettingsForm(validForm(), settings);
   assert.deepEqual(errors, []);
-  assert.equal(updated.usualReplyTime, "within an hour");
+  assert.equal(updated.usualReplyTime, before.usualReplyTime, "there's no reply time to set");
   assert.deepEqual(updated.openingHours.Tuesday, { open: "09:00", close: "17:00" });
   assert.equal(updated.openingHours.Monday, null);
   assert.deepEqual(updated.closedDays, ["Monday", "Sunday"]);
-  assert.deepEqual(updated.deliveryZones, settings.deliveryZones, "zones are kept");
   assert.deepEqual(settings, before, "the original isn't changed");
+  const lines = parseSettingsForm(validForm({ collectionAddress: " 12 West Street \r\n\r\n Horsham\r\nRH12 1EE " }), settings).settings;
+  assert.equal(lines.collectionAddress, "12 West Street\nHorsham\nRH12 1EE", "an address on several lines, tidied");
+  assert.match(parseSettingsForm(validForm({ collectionAddress: "x".repeat(201) }), settings).errors.join(), /Address is too long \(max 200/);
 });
 
 await test("settings form: catches mistakes", () => {

@@ -6,30 +6,25 @@
 //   { kind: "text", body, replyTo? }
 //   { kind: "list", body, button, sections, footer? }   (tappable menu, up to 10 rows)
 //   { kind: "buttons", body, buttons: [{ id, title }] } (up to 3 reply buttons)
-// A text message may also carry cards: { intro, items: [{ title, subtitle, imageUrl, url }], outro },
-// which Instagram shows as a swipeable carousel of product cards; WhatsApp sends the text instead.
+//   { kind: "link", body, button, url }                  (one button that opens a web page)
 // The shop's enquiry types (wedding, funeral and its own, enquiry-types.js) ask their questions one at a
 // time in the chat (questions.js), on WhatsApp and Instagram alike.
 // Messages with `to: "florist"` go to the florist's phone instead of the customer (see florist.js).
 
-import { checkDelivery, findPostcodeInText, normalisePostcode } from "./delivery.js";
 import { enquiryAlert, forwardToFlorist } from "./florist.js";
-import { enquiryTypesFor, findEnquiryType, fixedIntent, matchEnquiryType } from "./enquiry-types.js";
+import { builtInReply, enquiryTypesFor, MAP_BUTTON, mapLink, findEnquiryType, fixedIntent, matchEnquiryType } from "./enquiry-types.js";
 import { parseFlowCompletion } from "./flows.js";
 import { closedMessage, formatOpeningHours, isOpenNow, openMessage, replyWhen } from "./hours.js";
 import { activeQuestions, answerQuestion, currentStep, readAnswer, reask, startQuestions, thanksMessage } from "./questions.js";
+import { STAFF_REPLY_REASONS } from "./time.js";
 
 const HOUR = 60 * 60 * 1000;
 const HANDOVER_HOURS = 24;
 
-// The welcome menu: the shop's enquiry types (enquiry-types.js), then the four the menu always has.
-// WhatsApp limits: row title 24 chars, description 72, button 20, max 10 rows (6 types + 4 fixed).
-const FIXED_ROWS = [
-  { id: "delivery", title: "Delivery question", description: "Check delivery to your postcode" },
-  { id: "products", title: "Bouquets and prices", description: "Our most popular bouquets" },
-  { id: "hours", title: "Opening hours", description: "When we're open and where to find us" },
-  { id: "florist", title: "Talk to the florist", description: "Send a message to the team" },
-];
+// The welcome menu: the shop's enquiry types, in its order, built-in ones included (enquiry-types.js).
+// WhatsApp limits: row title 24 chars, description 72, button 20, max 10 rows.
+// "Bouquets and prices" was taken off the menu (30 Nov 2026); asking about bouquets or prices gets the
+// "made to order" reply below.
 
 export function menuMessage(settings, body) {
   const types = enquiryTypesFor(settings).map((t) => ({ id: t.id, title: t.menuTitle, description: t.menuDescription || "" }));
@@ -37,36 +32,22 @@ export function menuMessage(settings, body) {
     kind: "list",
     body,
     button: "See options",
-    footer: `${settings.shopName}, ${settings.town}`,
-    sections: [{ title: "How can we help?", rows: [...types, ...FIXED_ROWS] }],
+    footer: settings.shopName,
+    sections: [{ title: "How can we help?", rows: types }],
   };
 }
 
-// Is this a menu choice (a fixed one, the menu itself, or one of the shop's enquiry types)?
-const isMenuChoice = (id, settings) => id === "menu" || FIXED_ROWS.some((r) => r.id === id) || Boolean(findEnquiryType(settings, id));
+// Is this a menu choice (the menu itself, or one of the shop's enquiry types)? "products" is still a
+// choice: menus sent before it was removed have it. A type the shop has since removed isn't.
+const isMenuChoice = (id, settings) => id === "menu" || id === "products" || Boolean(findEnquiryType(settings, id));
 
-// What a typed message is asking for. Order matters: the menu and asking for a person first, then the
-// shop's enquiry types by their keywords, then delivery, opening hours and bouquets.
+// What a typed message is asking for: the menu first, then the shop's enquiry types by their keywords
+// (asking for a person first), then bouquets and prices.
 export function detectIntent(text, settings = {}) {
   if (!text) return null;
   const fixed = fixedIntent(text);
-  if (fixed === "menu" || fixed === "florist") return fixed;
+  if (fixed === "menu") return fixed;
   return matchEnquiryType(text, settings) ?? fixed;
-}
-
-function normalise(text) {
-  return String(text)
-    .toLowerCase()
-    .replace(/[’']/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-// Finds a product named in the message, e.g. from an "Ask about this bouquet" link.
-export function findProductMention(text, settings) {
-  if (!text) return null;
-  const message = ` ${normalise(text)} `;
-  return (settings.products ?? []).find((p) => message.includes(` ${normalise(p.name)} `)) ?? null;
 }
 
 // "Hi", "Hello!", "Good morning" carry no information worth forwarding to the florist.
@@ -74,10 +55,6 @@ function isJustAGreeting(text) {
   return /^(hi|hello|hey|hiya|morning|afternoon|evening|good (morning|afternoon|evening))\b[\s!.,]*(there)?[\s!.,]*$/i.test(
     text ?? ""
   );
-}
-
-function formatPrice(amount) {
-  return Number.isInteger(amount) ? `£${amount}` : `£${amount.toFixed(2)}`;
 }
 
 // The id of a tapped menu row or button, if this message is one.
@@ -99,21 +76,6 @@ function inHandover(state, now) {
 // Link to this customer's conversation in the inbox, if the public address is known.
 function inboxLink(options, waId) {
   return options.publicUrl ? `${options.publicUrl.replace(/\/$/, "")}/admin/inbox/${waId}` : null;
-}
-
-// The shop's bouquets as cards (shown on Instagram), if any has a photo or a web page to show.
-function bouquetCards(products = [], outro) {
-  if (!products.some((p) => p.image || p.url)) return null;
-  return {
-    intro: "Here are our most popular bouquets. Swipe to see them all:",
-    items: products.slice(0, 10).map((p) => ({
-      title: `${p.name} · ${formatPrice(p.price)}`,
-      subtitle: p.description ?? null,
-      imageUrl: p.image ?? null,
-      url: p.url ?? null,
-    })),
-    outro,
-  };
 }
 
 // After a WhatsApp form (Flow) sent before Flows were removed is submitted.
@@ -191,8 +153,15 @@ async function replyToChoice(id, ctx) {
   const when = replyWhen(settings, now);
   const open = isOpenNow(settings, now);
 
-  // One of the shop's enquiry types: its questions, in the chat.
+  // One of the shop's enquiry types: a built-in one's job, or its questions, in the chat.
   const type = findEnquiryType(settings, id);
+  if (type?.action) {
+    const body = builtInReply(type, { open, name: ctx.greetName, when, hours: formatOpeningHours(settings), address: settings.collectionAddress });
+    // Opening hours: an "Open in Google Maps" button, if the shop wants it and its address has a postcode.
+    const url = type.action === "hours" && type.mapButton !== false ? mapLink(settings.collectionAddress) : null;
+    const reply = url ? { kind: "link", body, button: MAP_BUTTON, url } : { kind: "text", body };
+    return [reply, ...(type.action === "florist" ? handOver(ctx, "florist") : [])];
+  }
   if (type) return startQuestions({ store, from, now, type, whileOpen: open });
 
   switch (id) {
@@ -201,51 +170,15 @@ async function replyToChoice(id, ctx) {
       store.setAwaiting(from, null);
       return [menuMessage(settings, "How can we help? Choose an option below.")];
 
-    case "delivery":
-      store.setAwaiting(from, "postcode");
-      return [{ kind: "text", body: "Of course! What's the delivery postcode? For example: RH12 1EE" }];
-
-    case "products": {
-      const lines = (settings.products ?? []).map((p) => `• ${p.name}: ${formatPrice(p.price)}`);
-      if (lines.length === 0) {
-        return [
-          {
-            kind: "text",
-            body:
-              "Every bouquet is made to order. Tell us the occasion, any colours or flowers you love, and your budget, " +
-              "and the team will reply with ideas. You can also send your postcode to check delivery.",
-          },
-        ];
-      }
-      const outro = "Reply with a bouquet's name to ask about it, or send your postcode to check delivery.";
+    // Asking about bouquets or prices (or an old menu's "Bouquets and prices").
+    case "products":
       return [
         {
           kind: "text",
-          body: `Here are our most popular bouquets:\n${lines.join("\n")}\n\n${outro}`,
-          cards: bouquetCards(settings.products, outro),
+          body:
+            "Every bouquet is made to order. Tell us the occasion, any colours or flowers you love, and your budget, " +
+            "and the team will reply with ideas.",
         },
-      ];
-    }
-
-    case "hours": {
-      const status = open ? "We're open now." : `We're closed right now and will reply ${when}.`;
-      return [
-        {
-          kind: "text",
-          body: `Our opening hours:\n${formatOpeningHours(settings)}\n\n${status}\n\nYou'll find us at ${settings.collectionAddress}.`,
-        },
-      ];
-    }
-
-    case "florist":
-      return [
-        {
-          kind: "text",
-          body: open
-            ? `No problem, I've let the team know. Just type your message here and one of us will reply ${when}.`
-            : `No problem, I've let the team know. We're closed right now, so we'll reply ${when}. Just type your message here.`,
-        },
-        ...handOver(ctx, "florist"),
       ];
 
     default:
@@ -259,7 +192,6 @@ export async function handleIncoming({
   settings,
   store,
   now = new Date(),
-  deliveryLookups,
   options = {},
 }) {
   const greetingGapHours = options.greetingGapHours ?? 12;
@@ -322,8 +254,9 @@ export async function handleIncoming({
 
   const intent = choice?.id ?? detectIntent(text, settings);
 
-  // Handed over to the team: pass messages to the florist, unless they ask for the menu.
-  if (inHandover(state, now) && intent !== "menu") {
+  // Handed over to the team: pass messages to the florist, unless they ask for the menu. Once the shop
+  // has replied, even the menu doesn't wake the assistant: only Hand back in the inbox does.
+  if (inHandover(state, now) && (intent !== "menu" || STAFF_REPLY_REASONS.has(state.handover_reason))) {
     return forward(ctx, message, text, state.handover_reason);
   }
 
@@ -341,35 +274,6 @@ export async function handleIncoming({
   }
 
   if (text !== null) {
-    // A postcode, or a reply to "What's the delivery postcode?"
-    const looksLikePostcode = Boolean(findPostcodeInText(text) || normalisePostcode(text));
-    if (state.awaiting === "postcode" || looksLikePostcode) {
-      const result = await checkDelivery(text, settings, { lookups: deliveryLookups, now });
-      const tryAgain = result.status === "invalid" || result.status === "not_found";
-      store.setAwaiting(from, tryAgain ? "postcode" : null);
-      return [{ kind: "text", body: result.message, replyTo: message.id }];
-    }
-
-    // A message naming one of the bouquets.
-    const product = findProductMention(text, settings);
-    if (product) {
-      const description = product.description ? ` ${product.description}` : "";
-      return [
-        {
-          kind: "buttons",
-          body:
-            `The ${product.name} is ${formatPrice(product.price)}.${description} ` +
-            `We'll check today's flowers and confirm. Would you like it delivered?`,
-          buttons: [
-            { id: "delivery", title: "Check delivery" },
-            { id: "florist", title: "Talk to the florist" },
-            { id: "menu", title: "Main menu" },
-          ],
-        },
-        ...forward(ctx, message, text),
-      ];
-    }
-
     // A typed message matching a keyword.
     if (intent) {
       return replyToChoice(intent, ctx);

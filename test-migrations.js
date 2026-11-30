@@ -218,6 +218,73 @@ try {
     }
   });
 
+  test("migration 17: a shop's saved enquiry types get the built-in three at the end, with names it gave them", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 16) });
+    const at = "2026-11-30T09:00:00.000Z";
+    const shop = db.prepare(`INSERT INTO shops (name, created_at) VALUES ('Shop', ?)`);
+    const settings = db.prepare(`INSERT INTO shop_settings (shop_id, extra, updated_at) VALUES (?, ?, ?)`);
+    const own = [{ id: "corporate", menuTitle: "Corporate" }];
+    for (const extra of [
+      { enquiryTypes: own, menuOptions: { florist: { title: "Message Sally" }, hours: { description: "Times" } } },
+      { greeting: "Hi" },
+      { enquiryTypes: [...own, { id: "hours", action: "hours" }] },
+    ]) settings.run(Number(shop.run(at).lastInsertRowid), JSON.stringify(extra), at);
+    migrate(db);
+    const [first, second, third] = db.prepare(`SELECT extra FROM shop_settings ORDER BY shop_id`).all().map((r) => JSON.parse(r.extra));
+    assert.deepEqual(first, { enquiryTypes: [...own, { id: "delivery", action: "delivery" }, { id: "hours", action: "hours", menuDescription: "Times" }, { id: "florist", action: "florist", menuTitle: "Message Sally" }] });
+    assert.deepEqual(second, { greeting: "Hi" }, "Stem Chat's types, which include them, are left alone");
+    assert.deepEqual(third.enquiryTypes.map((t) => t.id), ["corporate", "hours"], "already done: unchanged");
+  });
+
+  test("migration 18: built-in types drop words the same as Stem Chat's, old opening hours replies too; a shop's own are kept", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 17) });
+    const at = "2026-11-30T09:00:00.000Z";
+    db.prepare(`INSERT INTO shops (name, created_at) VALUES ('Shop', ?)`).run(at);
+    const oldReply = "Our opening hours:\n{hours}\n\nWe're open now.\n\nYou'll find us at {address}.";
+    const types = [
+      { id: "wedding", menuTitle: "Weddings" },
+      { id: "hours", action: "hours", menuTitle: "Opening hours", menuDescription: "Our times", reply: oldReply, replyClosed: "Shut!" },
+      { id: "florist", action: "florist", keywords: ["real person", "human", "someone", "speak to", "talk to", "call me", "ring me"] },
+    ];
+    db.prepare(`INSERT INTO shop_settings (shop_id, extra, updated_at) VALUES (1, ?, ?)`).run(JSON.stringify({ enquiryTypes: types }), at);
+    migrate(db);
+    const saved = JSON.parse(db.prepare(`SELECT extra FROM shop_settings`).get().extra).enquiryTypes;
+    assert.deepEqual(saved, [
+      { id: "wedding", menuTitle: "Weddings" },
+      { id: "hours", action: "hours", menuDescription: "Our times", replyClosed: "Shut!" },
+      { id: "florist", action: "florist" },
+    ]);
+  });
+
+  test("migration 19: delivery areas are removed, and chats waiting for a postcode aren't any more", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 18) });
+    const at = "2026-11-30T09:00:00.000Z";
+    db.prepare(`INSERT INTO shops (name, created_at) VALUES ('Shop', ?)`).run(at);
+    db.prepare(`INSERT INTO shop_settings (shop_id, delivery_zones, extra, updated_at) VALUES (1, ?, ?, ?)`)
+      .run(JSON.stringify([{ name: "Horsham", outcodes: ["RH12"], charge: 5 }]), JSON.stringify({ greeting: "Hi", deliveryZones: [] }), at);
+    const state = db.prepare(`INSERT INTO conversation_state (shop_id, wa_id, awaiting) VALUES (1, ?, ?)`);
+    state.run("447700900001", "postcode");
+    state.run("447700900002", "questions:7");
+    migrate(db);
+    assert.ok(!columns(db, "shop_settings").includes("delivery_zones"));
+    assert.deepEqual(JSON.parse(db.prepare(`SELECT extra FROM shop_settings`).get().extra), { greeting: "Hi" });
+    assert.deepEqual(db.prepare(`SELECT awaiting FROM conversation_state ORDER BY wa_id`).all().map((r) => r.awaiting), [null, "questions:7"]);
+  });
+
+  test("migration 20: the town is removed", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 19) });
+    const at = "2026-11-30T09:00:00.000Z";
+    db.prepare(`INSERT INTO shops (name, created_at) VALUES ('Shop', ?)`).run(at);
+    db.prepare(`INSERT INTO shop_settings (shop_id, town, collection_address, extra, updated_at) VALUES (1, 'Horsham', '1 West St', ?, ?)`).run(JSON.stringify({ town: "Crawley", greeting: "Hi" }), at);
+    migrate(db);
+    assert.ok(!columns(db, "shop_settings").includes("town"));
+    assert.deepEqual({ ...db.prepare(`SELECT collection_address a, extra FROM shop_settings`).get() }, { a: "1 West St", extra: JSON.stringify({ greeting: "Hi" }) });
+  });
+
   test("the store opens through migrations", () => {
     const file = path.join(folder, "store.db");
     const database = quiet(() => openDatabase(file));

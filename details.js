@@ -1,122 +1,43 @@
 // The Shop details page at /admin/details (W2): everything the assistant needs to know about the
 // shop, in sections that each save on their own, so an owner can fill it in a bit at a time.
-//   about     name, town, address, reply time and opening hours (parseSettingsForm in admin.js)
-//   delivery  delivery areas: postcode areas, charge and same-day cut-off per area
-//   messages  greeting, what the assistant must never say, and the inbox's quick replies
-//   bouquets  the bouquets the assistant offers: name, price, description, and a photo and web page for
-//             Instagram's product cards (instagram.js)
-//   alerts    how long the assistant stays quiet after a reply (the florist's own alert mobile was
-//             taken off the form; a number already saved still gets alerts, see florist.js)
+//   about     name, address and opening hours (parseSettingsForm in admin.js)
+//   messages  greeting, whether it says if you're open and when you'll reply, the shop's own words for
+//             that when open and when closed, a preview of the greeting, and the inbox's quick replies
+// The bouquets and "quiet time after you reply" sections were taken off (30 Nov 2026): bouquets were
+// cleared (migration 16), and after the shop replies the assistant now stays quiet until it's handed
+// back in the inbox (time.js), so there's no quiet time to set. Town was taken off too (migration 20):
+// it was only in the footer of WhatsApp's menu, and the address can now hold it. Delivery areas were taken off too, with
+// the postcode check (migration 19): Delivery question on the Enquiries tab sends the shop's own words. "We usually reply" was taken off too:
+// while the shop's open, the assistant says the team will reply "soon" (hours.js).
 
+import { menuMessage } from "./conversation.js";
 import { features } from "./features.js";
+import { greetingParts, PLACEHOLDERS, placeholderValues, showsOpenStatus, standardStatus } from "./hours.js";
+import { quickReplyTitle } from "./instagram.js";
 import { adminHeader, esc, footer, page, PRODUCT } from "./layout.js";
 
 export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-export const REPLY_TIMES = ["within 15 minutes", "within 30 minutes", "within an hour", "within 2 hours", "the same day"];
-export const SECTIONS = ["about", "delivery", "messages", "bouquets", "alerts"];
-const MAX_ZONES = 8;
-// Instagram shows up to 10 cards in a carousel.
-export const MAX_BOUQUETS = 10;
-const OUTCODE = /^[A-Z]{1,2}\d[A-Z\d]?$/;
-const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const SECTIONS = ["about", "messages"];
 
 // A shop's details are done once the assistant can answer the basics: where it is and where it delivers.
 export function detailsComplete(settings) {
-  return Boolean(settings.town && settings.collectionAddress && (settings.deliveryZones ?? []).length > 0);
+  return Boolean(settings.collectionAddress);
 }
 
 // --- Reading each section's form. Each returns { settings, errors }. ---
-
-export function parseDeliveryForm(form, current) {
-  const errors = [];
-  const zones = [];
-  for (let i = 0; i < MAX_ZONES; i++) {
-    const name = String(form.get(`zone_name_${i}`) ?? "").trim();
-    const outcodeText = String(form.get(`zone_outcodes_${i}`) ?? "").trim();
-    const chargeText = String(form.get(`zone_charge_${i}`) ?? "").trim().replace(/^£/, "");
-    const cutoff = String(form.get(`zone_cutoff_${i}`) ?? "").trim();
-    if (!name && !outcodeText && !chargeText) continue;
-
-    const label = name || `Area ${zones.length + 1}`;
-    const outcodes = [...new Set(outcodeText.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
-    const charge = Number(chargeText);
-    if (!name) errors.push(`${label}: give the area a name, e.g. "Horsham".`);
-    if (name.length > 40) errors.push(`${label}: the name can be up to 40 characters.`);
-    if (outcodes.length === 0) errors.push(`${label}: add at least one postcode area, e.g. RH12.`);
-    const bad = outcodes.filter((o) => !OUTCODE.test(o));
-    if (bad.length) errors.push(`${label}: ${bad.join(", ")} ${bad.length === 1 ? "isn't a" : "aren't"} postcode area${bad.length === 1 ? "" : "s"} (the first half of a postcode, like RH12).`);
-    if (chargeText === "" || !Number.isFinite(charge) || charge < 0 || charge > 200) errors.push(`${label}: enter the delivery charge in pounds, e.g. 5 or 7.50.`);
-    if (cutoff && !TIME.test(cutoff)) errors.push(`${label}: enter the same-day cut-off as a time, or leave it empty for no same-day delivery.`);
-    zones.push({ name, outcodes, charge: Math.round(charge * 100) / 100, sameDayCutoff: cutoff || null });
-  }
-  const seen = new Map();
-  for (const zone of zones) {
-    for (const outcode of zone.outcodes) {
-      if (seen.has(outcode) && seen.get(outcode) !== zone.name) errors.push(`${outcode} is in both ${seen.get(outcode)} and ${zone.name}.`);
-      seen.set(outcode, zone.name);
-    }
-  }
-  return { settings: { ...structuredClone(current), deliveryZones: zones }, errors };
-}
-
-// A link the florist pastes: must be a full https address.
-function webLink(text) {
-  if (!text) return { value: null };
-  try {
-    const url = new URL(text);
-    if (url.protocol !== "https:" || text.length > 500) return { error: true };
-    return { value: url.toString() };
-  } catch {
-    return { error: true };
-  }
-}
-
-const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "bouquet";
-
-export function parseBouquetsForm(form, current) {
-  const errors = [];
-  const products = [];
-  for (let i = 0; i < MAX_BOUQUETS; i++) {
-    const field = (name) => String(form.get(`bouquet_${name}_${i}`) ?? "").trim();
-    const name = field("name");
-    const priceText = field("price").replace(/^£/, "");
-    const description = field("description");
-    const imageText = field("image");
-    const urlText = field("url");
-    if (!name && !priceText && !description && !imageText && !urlText) continue;
-
-    const label = name || `Bouquet ${products.length + 1}`;
-    const price = Number(priceText);
-    if (!name) errors.push(`${label}: give the bouquet a name.`);
-    if (name.length > 60) errors.push(`${label}: the name can be up to 60 characters.`);
-    if (priceText === "" || !Number.isFinite(price) || price < 0 || price > 10000) errors.push(`${label}: enter the price in pounds, e.g. 45 or 39.50.`);
-    if (description.length > 200) errors.push(`${label}: the description can be up to 200 characters.`);
-    const image = webLink(imageText);
-    const url = webLink(urlText);
-    if (image.error) errors.push(`${label}: the photo link must be a full web address starting https://`);
-    if (url.error) errors.push(`${label}: the web page must be a full web address starting https://`);
-    const existing = (current.products ?? []).find((p) => p.name === name);
-    products.push({
-      id: existing?.id ?? slug(name),
-      name,
-      price: Math.round(price * 100) / 100,
-      description: description || null,
-      image: image.value,
-      url: url.value,
-    });
-  }
-  return { settings: { ...structuredClone(current), products }, errors };
-}
 
 export function parseMessagesForm(form, current) {
   const errors = [];
   const settings = structuredClone(current);
   const greeting = String(form.get("greeting") ?? "").trim();
-  const neverSay = String(form.get("neverSay") ?? "").trim();
   if (greeting.length > 300) errors.push("The greeting can be up to 300 characters.");
-  if (neverSay.length > 1000) errors.push("“Never say” can be up to 1,000 characters.");
   settings.greeting = greeting || null;
-  settings.neverSay = neverSay || null;
+  settings.showOpenStatus = form.get("showOpenStatus") === "on";
+  for (const [field, label] of [["openLine", "When you're open"], ["closedLine", "When you're closed"]]) {
+    const text = String(form.get(field) ?? "").trim();
+    if (text.length > 300) errors.push(`${label}: up to 300 characters, please.`);
+    settings[field] = text || null;
+  }
 
   const lines = String(form.get("quickReplies") ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length > 10) errors.push("Up to 10 quick replies, please.");
@@ -134,21 +55,9 @@ export function normalisePhone(text) {
   return digits;
 }
 
-export function parseAlertsForm(form, current) {
-  const errors = [];
-  const settings = structuredClone(current);
-  const hours = Number(String(form.get("quietHoursAfterReply") ?? "").trim());
-  if (!Number.isInteger(hours) || hours < 1 || hours > 72) errors.push("Quiet time after a reply: enter a whole number of hours from 1 to 72.");
-  settings.quietHoursAfterReply = hours;
-  return { settings, errors };
-}
-
 // --- The page ---
 
 function aboutSection(s) {
-  const replyOptions = [...new Set([...REPLY_TIMES, s.usualReplyTime].filter(Boolean))]
-    .map((t) => `<option ${t === s.usualReplyTime ? "selected" : ""}>${esc(t)}</option>`)
-    .join("");
   const hoursRows = DAYS.map((day) => {
     const h = s.openingHours?.[day];
     return `<span class="day">${day}</span>
@@ -160,101 +69,128 @@ function aboutSection(s) {
       <div>
         <label for="shopName">Shop name</label>
         <input id="shopName" name="shopName" type="text" value="${esc(s.shopName)}" maxlength="40" required>
-        <label for="town">Town</label>
-        <input id="town" name="town" type="text" value="${esc(s.town)}" maxlength="40" required>
       </div>
       <div>
-        <label for="collectionAddress">Address (for collections)</label>
-        <input id="collectionAddress" name="collectionAddress" type="text" value="${esc(s.collectionAddress)}" maxlength="120" required>
-        <label for="usualReplyTime">We usually reply</label>
-        <select id="usualReplyTime" name="usualReplyTime">${replyOptions}</select>
+        <label for="collectionAddress">Address</label>
+        <textarea id="collectionAddress" name="collectionAddress" rows="5" maxlength="200" autocomplete="street-address" required>${esc(s.collectionAddress ?? "")}</textarea>
+        <p class="muted small">Include the postcode, and the assistant can send customers a Google Maps link.</p>
       </div>
     </div>
     <label>Opening hours</label>
-    <div class="hours">${hoursRows}</div>
-    <p class="muted">Delivery days follow the days you're open.</p>`;
+    <p class="muted small">The assistant uses these to tell customers whether you're open, and when you'll reply if
+      you're closed (e.g. "when we open tomorrow at 8:30am"). They're also what it sends when someone asks for your
+      opening hours.</p>
+    <div class="hours">${hoursRows}</div>`;
 }
 
-function deliverySection(s) {
-  const zones = s.deliveryZones ?? [];
-  const rows = Array.from({ length: Math.min(MAX_ZONES, Math.max(zones.length + 1, 2)) }, (_, i) => zones[i] ?? {});
-  return `<p class="muted">The assistant checks a customer's postcode against these areas, then tells them the
-      charge and the next delivery day. Leave a row empty to remove it.</p>
-    <div class="zones">${rows
-      .map(
-        (z, i) => `<fieldset class="zone"><legend>Area ${i + 1}</legend>
-        <label for="zone_name_${i}">Name</label>
-        <input id="zone_name_${i}" name="zone_name_${i}" type="text" maxlength="40" value="${esc(z.name ?? "")}" placeholder="e.g. Horsham">
-        <label for="zone_outcodes_${i}">Postcode areas</label>
-        <input id="zone_outcodes_${i}" name="zone_outcodes_${i}" type="text" value="${esc((z.outcodes ?? []).join(", "))}" placeholder="e.g. RH12, RH13" autocapitalize="characters">
-        <div class="grid">
-          <div><label for="zone_charge_${i}">Charge (£)</label>
-            <input id="zone_charge_${i}" name="zone_charge_${i}" type="text" inputmode="decimal" value="${z.charge === undefined ? "" : esc(Number(z.charge).toFixed(2))}" placeholder="5.00"></div>
-          <div><label for="zone_cutoff_${i}">Same-day if ordered by</label>
-            <input id="zone_cutoff_${i}" name="zone_cutoff_${i}" type="time" value="${esc(z.sameDayCutoff ?? "")}"></div>
-        </div>
-        <p class="muted">Leave the time empty if there's no same-day delivery to this area.</p>
-      </fieldset>`
-      )
-      .join("")}</div>`;
+// The name the greeting preview uses for {name}.
+const PREVIEW_NAME = "Emma";
+
+// What customers see when they first message: the greeting when open and when closed, built from the
+// same parts as the real one (hours.js). The parts are marked, and the placeholder values and standard
+// words are on the page, so its script can update the preview as the owner types, before saving.
+function greetingPreview(s) {
+  const on = showsOpenStatus(s);
+  const withStatus = { ...s, showOpenStatus: true };
+  const values = placeholderValues(s, PREVIEW_NAME);
+  const bubble = (open) => {
+    const standard = greetingParts({ ...withStatus, greeting: null }, PREVIEW_NAME, { open });
+    const parts = greetingParts(withStatus, PREVIEW_NAME, { open });
+    // On one line: the bubble keeps line breaks (a greeting can have them), so none can come from here.
+    return (
+      `<div class="greet-bubble"><span data-hello data-standard="${esc(standard.hello)}">${esc(parts.hello)}</span>` +
+      `<span data-status="${open ? "openLine" : "closedLine"}" data-standard="${esc(standardStatus(s, values, open))}"${on ? "" : " hidden"}> ${esc(parts.status)}</span>` +
+      ` <span>${esc(parts.invite)}</span></div>`
+    );
+  };
+  // The menu sent with the greeting: the shop's enquiry types, then the options it always has, titled
+  // as Instagram's quick-reply buttons show them.
+  const rows = menuMessage(s, "").sections[0].rows;
+  const options = `<div class="greet-options" aria-label="Options sent with the greeting">${rows
+    .map((r) => `<span class="greet-option">${esc(quickReplyTitle(r.title))}</span>`)
+    .join("")}</div>`;
+  return `<div class="greet-preview" aria-live="polite" data-values="${esc(JSON.stringify(values))}">
+      <p class="small muted" data-open-label>${on ? "When you're open" : "Every conversation starts with"}</p>
+      ${bubble(true)}
+      ${options}
+      <div data-closed${on ? "" : " hidden"}>
+        <p class="small muted">When you're closed</p>
+        ${bubble(false)}
+        ${options}
+      </div>
+      <p class="small muted">Shown with the name ${PREVIEW_NAME}. ${features.whatsapp ? "On Instagram the options are buttons under the message; on WhatsApp they're in a See options list." : "The options are buttons under the message."}
+        Change your enquiry types on the <a href="/admin/enquiries">Enquiries page</a>.</p>
+    </div>`;
 }
+
+const PREVIEW_STYLE = `
+  label.check { display:flex; align-items:center; gap:8px; font-weight:600; }
+  .small { font-size:13px; }
+  [hidden] { display:none !important; }
+  .status-lines { border-left:3px solid var(--line); padding-left:12px; margin:4px 0 8px; }
+  .greet-preview { background:var(--chat-bg); border-radius:14px; padding:12px 14px; margin:8px 0 18px; }
+  .greet-preview p { margin:4px 0; }
+  .greet-bubble { background:var(--bubble-bot); border-radius:14px; padding:10px 12px; margin:4px 0 8px; max-width:560px;
+    white-space:pre-wrap; overflow-wrap:anywhere; }
+  .greet-options { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; }
+  .greet-option { border:1px solid var(--accent); color:var(--accent); background:var(--card); border-radius:999px;
+    padding:5px 12px; font-size:14px; font-weight:600; }
+`;
+
+const PREVIEW_SCRIPT = `
+(() => {
+  const preview = document.querySelector(".greet-preview"), box = document.getElementById("showOpenStatus");
+  if (!preview || !box) return;
+  const placeholders = ${JSON.stringify(PLACEHOLDERS)};
+  const values = JSON.parse(preview.dataset.values);
+  const fill = (text) => Object.entries(placeholders).reduce((t, [key, token]) => t.replaceAll(token, values[key]), text);
+  const field = (id) => document.getElementById(id);
+  const update = () => {
+    const own = field("greeting").value.trim();
+    document.querySelectorAll("[data-hello]").forEach((el) => { el.textContent = own ? fill(own) : el.dataset.standard; });
+    document.querySelectorAll("[data-status]").forEach((el) => {
+      const line = field(el.dataset.status).value.trim();
+      el.textContent = " " + (line ? fill(line) : el.dataset.standard);
+    });
+    document.querySelectorAll("[data-status], [data-closed], .status-lines").forEach((el) => { el.hidden = !box.checked; });
+    document.querySelector("[data-open-label]").textContent = box.checked ? "When you're open" : "Every conversation starts with";
+  };
+  ["greeting", "openLine", "closedLine"].forEach((id) => field(id).addEventListener("input", update));
+  box.addEventListener("change", update);
+})();
+`;
 
 function messagesSection(s) {
+  const on = showsOpenStatus(s);
+  const { name, nextOpening } = PLACEHOLDERS;
   return `<label for="greeting">Greeting</label>
-    <textarea id="greeting" name="greeting" rows="2" maxlength="300" placeholder="Hi {name}! Thanks for messaging ${esc(s.shopName)}.">${esc(s.greeting ?? "")}</textarea>
-    <p class="muted">The first thing customers see. {name} becomes their name. The assistant still adds whether you're
-      open and when you'll reply. Leave empty for the standard greeting.</p>
-    <label for="neverSay">What the assistant must never say</label>
-    <textarea id="neverSay" name="neverSay" rows="3" maxlength="1000" placeholder="e.g. Never promise a particular design. Never approve pictures made by AI.">${esc(s.neverSay ?? "")}</textarea>
-    <p class="muted">Today's replies use fixed wording, so this is kept for when the assistant writes its own replies.</p>
+    <textarea id="greeting" name="greeting" rows="2" maxlength="300" placeholder="Hi ${name}! Thanks for messaging ${esc(s.shopName)}.">${esc(s.greeting ?? "")}</textarea>
+    <p class="muted">The first thing customers see. ${name} becomes their name. Leave empty for the standard greeting.</p>
+    <label class="check"><input type="checkbox" id="showOpenStatus" name="showOpenStatus"${on ? " checked" : ""}>
+      Say whether you're open and when you'll reply</label>
+    <div class="status-lines"${on ? "" : " hidden"}>
+      <label for="openLine">When you're open</label>
+      <textarea id="openLine" name="openLine" rows="2" maxlength="300" placeholder="One of the team will reply soon.">${esc(s.openLine ?? "")}</textarea>
+      <label for="closedLine">When you're closed</label>
+      <textarea id="closedLine" name="closedLine" rows="2" maxlength="300" placeholder="${esc(s.shopName)} is closed right now. We'll reply when we open ${nextOpening}.">${esc(s.closedLine ?? "")}</textarea>
+      <p class="muted">${nextOpening} becomes when you next open (e.g. tomorrow at 8:30am), from your opening hours.
+        ${name} works here too. Leave empty for the standard words.</p>
+    </div>
+    <p><strong>Preview</strong></p>
+    ${greetingPreview(s)}
     <label for="quickReplies">Quick replies for the inbox (one per line)</label>
     <textarea id="quickReplies" name="quickReplies" rows="5">${esc((s.quickReplies ?? []).join("\n"))}</textarea>`;
 }
 
-function bouquetsSection(s) {
-  const products = s.products ?? [];
-  const rows = Array.from({ length: Math.min(MAX_BOUQUETS, Math.max(products.length + 1, 2)) }, (_, i) => products[i] ?? {});
-  return `<p class="muted">The assistant offers these when a customer asks about bouquets and prices. On Instagram each one is
-      shown as a card with its photo and a <strong>View bouquet</strong> button that opens its web page. Leave a row empty to remove it.</p>
-    <div class="zones">${rows
-      .map(
-        (p, i) => `<fieldset class="zone"><legend>Bouquet ${i + 1}</legend>
-        <div class="grid">
-          <div><label for="bouquet_name_${i}">Name</label>
-            <input id="bouquet_name_${i}" name="bouquet_name_${i}" type="text" maxlength="60" value="${esc(p.name ?? "")}" placeholder="e.g. Spring Garden"></div>
-          <div><label for="bouquet_price_${i}">Price (£)</label>
-            <input id="bouquet_price_${i}" name="bouquet_price_${i}" type="text" inputmode="decimal" value="${p.price === undefined ? "" : esc(Number(p.price).toFixed(2))}" placeholder="45.00"></div>
-        </div>
-        <label for="bouquet_description_${i}">Description</label>
-        <input id="bouquet_description_${i}" name="bouquet_description_${i}" type="text" maxlength="200" value="${esc(p.description ?? "")}" placeholder="e.g. Tulips and ranunculus, hand-tied">
-        <label for="bouquet_image_${i}">Photo link</label>
-        <input id="bouquet_image_${i}" name="bouquet_image_${i}" type="url" value="${esc(p.image ?? "")}" placeholder="https://yourshop.co.uk/photos/spring-garden.jpg">
-        <label for="bouquet_url_${i}">Web page</label>
-        <input id="bouquet_url_${i}" name="bouquet_url_${i}" type="url" value="${esc(p.url ?? "")}" placeholder="https://yourshop.co.uk/bouquets/spring-garden">
-        <p class="muted">The photo link must open the picture itself (it usually ends .jpg or .png). Without a photo the bouquet is still listed in the chat.</p>
-      </fieldset>`
-      )
-      .join("")}</div>`;
-}
-
-function alertsSection(s) {
-  return `<label for="quietHoursAfterReply">After you reply in a chat, the assistant stays quiet for (hours)</label>
-    <input id="quietHoursAfterReply" name="quietHoursAfterReply" type="text" inputmode="numeric" value="${esc(s.quietHoursAfterReply ?? 24)}">
-    <p class="muted">So it never talks over you, whether you reply from the inbox${features.whatsapp ? ", the WhatsApp Business app, the Instagram app or a phone alert" : " or the Instagram app"}.</p>`;
-}
-
 const TITLES = {
   about: "About the shop and opening hours",
-  delivery: "Delivery areas",
   messages: "What the assistant says",
-  bouquets: "Bouquets",
-  alerts: "Quiet time after you reply",
 };
 
 // errors and formValues belong to `section` (the one just submitted), so its typing isn't lost.
 export function renderDetails({ settings, section = null, errors = [], formValues = null, notice = null, waiting = 0, account = null, complete = false }) {
   const values = (name) => (name === section && formValues ? formValues : settings);
-  const builders = { about: aboutSection, delivery: deliverySection, messages: messagesSection, bouquets: bouquetsSection, alerts: alertsSection };
+  const builders = { about: aboutSection, messages: messagesSection };
   const cards = SECTIONS.map((name) => {
     const errorHtml =
       name === section && errors.length
@@ -272,7 +208,7 @@ export function renderDetails({ settings, section = null, errors = [], formValue
 
   const intro = complete
     ? `<p class="muted">Changes are used in replies straight away.</p>`
-    : `<div class="notice ok">Add your town, address and at least one delivery area, and the assistant is ready to answer
+    : `<div class="notice ok">Add your address, and the assistant is ready to answer
         customers. Each section saves on its own, so you can come back to the rest later.</div>`;
 
   return page(
@@ -283,6 +219,7 @@ export function renderDetails({ settings, section = null, errors = [], formValue
       ${intro}
       ${cards}
     </main>
-    ${footer()}`
+    ${footer()}`,
+    { extraStyle: PREVIEW_STYLE, script: PREVIEW_SCRIPT }
   );
 }

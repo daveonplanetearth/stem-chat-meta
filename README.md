@@ -5,14 +5,14 @@ A WhatsApp Cloud API service for a fictional florist, "Petal & Stem, Horsham", w
 **What it does**
 
 - **Greets new conversations with a tappable menu,** worded for whether the shop is open or closed
-- **Answers** opening hours, address, delivery by postcode, and bouquet questions; understands typed questions too
-- **Enquiry questions**: wedding, funeral and the florist's own enquiry types (up to 6, set on the **Enquiries** tab) each ask the florist's questions in the chat, one at a time (tap to choose, or type), on WhatsApp and Instagram. The florist gets the answers under their own labels
+- **Answers** opening hours, address, delivery (with the shop's own delivery information), and bouquet questions; understands typed questions too
+- **Enquiry questions**: wedding, funeral and the florist's own enquiry types (set on the **Enquiries** tab, with the built-in delivery, opening hours and talk to the florist: up to 10 in the menu) each ask the florist's questions in the chat, one at a time (tap to choose, or type), on WhatsApp and Instagram. The florist gets the answers under their own labels
 - **Comment keywords** (Instagram): the florist publishes a photo post from the **Posts** tab (or picks one already on Instagram) with a keyword such as RUBY. Anyone who comments it gets a public reply under their comment and one DM with the product and price; when they answer, the chat is handed to the florist
 - **Shared inbox (new):** every conversation in one screen, waiting ones first, with the enquiry details beside the chat. Conversations with messages nobody from the shop has read yet are in bold with an unread count (opening one, or replying, marks it read; the super-admin looking in doesn't). New customers (first message in the last 3 days) are tagged, and their conversation is highlighted until someone replies. Reply with text, quick replies or photos, straight from the shop's WhatsApp number.
 - **The assistant steps aside** as soon as the team replies, and can be handed back with one tap
 - **Phone alerts (legacy):** a shop with an alert phone already saved (e.g. the demo shop, from `FLORIST_PHONE`) still gets alerts with a link to the inbox, and can reply by quoting them. Owners can no longer set one: it confused more than it helped now that the shop phone has the WhatsApp Business app
 - **Morning digest, nudges and 24-hour window warnings;** message templates for when the window has closed
-- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (hours, delivery areas, greeting, quick replies, quiet time after a reply)
+- **Admin Console:** on/off switch, last 30 days, recent enquiries, and a **Shop details** page (address, hours, greeting, quick replies). After the shop replies in a chat, the assistant stays quiet there until someone presses **Hand back to assistant** in the inbox
 - **Sign-in without passwords:** emailed sign-in links, invitations for new shops, and an authenticator app for the super-admin
 - **Demo data, deployment files** and a step-by-step `DEPLOY.md`
 
@@ -73,7 +73,7 @@ Owners connect their own WhatsApp Business number from the **WhatsApp** tab, kee
 
 It needs `META_APP_ID`, `META_CONFIG_ID` (and the same app's `APP_SECRET`) in `.env`; without them the WhatsApp tab says it isn't set up.
 
-**Enquiry questions.** Each shop's enquiry types live in its settings (`enquiry-types.js`): menu title and description, keywords that start it when typed, opening and thank-you messages (`{name}`, `{when}`), and up to 8 questions, each typed or tap-to-choose (up to 10 options of 20 characters, so they fit Instagram), and either must-answer or with a skip button. Until a shop saves its own, it has Stem Chat's wedding and funeral. The **Enquiries** tab (`enquiries-page.js`) lists them in menu order and edits each with a live preview of the chat; it works without JavaScript (adding, moving and removing questions redraw the editor, unsaved, until **Save**). When the questions start, the enquiry keeps its own copy of them, so editing mid-chat changes nothing for that customer, and the inbox, alerts and morning summary show each answer under the florist's label and the type's title. WhatsApp forms (Flows) were removed on 25 Nov 2026: connecting a shop submits only the templates (the set-up step's id is still `flows_templates`), and a form sent before then is still read. Templates Meta won't accept are flagged on the WhatsApp card, with **Try again**.
+**Enquiry questions.** Each shop's enquiry types live in its settings (`enquiry-types.js`): menu title and description, keywords that start it when typed, opening and thank-you messages (`{name}`, `{when}`), and up to 8 questions, each typed or tap-to-choose (up to 10 options of 20 characters, so they fit Instagram), and either must-answer or with a skip button. Until a shop saves its own, it has Stem Chat's wedding and funeral, then the three built-in types: **Delivery question** (sends the shop's delivery information: times, charges, areas; customers' postcodes aren't checked, and delivery areas were removed on 30 Nov 2026), **Opening hours** and **Talk to the florist** (passes the chat to the team). A built-in type does its own job instead of asking questions; the shop can reword its title, description, keywords and replies (open and closed, with `{name}`, `{when}`, `{hours}`, `{address}`), move it, remove it and put it back. Opening hours' reply has an **Open in Google Maps** button (Instagram's button template, WhatsApp's link button) when the shop's address has a full UK postcode; the shop can turn it off. Messages are plain text, so the address itself can't be the link. Only what the shop changed is saved; the rest comes from Stem Chat's words. Typed words like "open" or "deliver" are now these types' keywords, so a removed type no longer answers them; "menu" and questions about bouquets or prices are still the chat's own. The **Enquiries** tab (`enquiries-page.js`) lists them in menu order and edits each with a live preview of the chat; it works without JavaScript (adding, moving and removing questions redraw the editor, unsaved, until **Save**). When the questions start, the enquiry keeps its own copy of them, so editing mid-chat changes nothing for that customer, and the inbox, alerts and morning summary show each answer under the florist's label and the type's title. WhatsApp forms (Flows) were removed on 25 Nov 2026: connecting a shop submits only the templates (the set-up step's id is still `flows_templates`), and a form sent before then is still read. Templates Meta won't accept are flagged on the WhatsApp card, with **Try again**.
 
 **Testing the connection again?** `npm run disconnect-shop -- <shop ID>` removes the shop's connection (and its token), cancels a connect attempt left hanging, and puts the shop back to before it connected, so the owner sees **Connect** again. Customers and messages are kept. A live shop needs `--force`. Restart the server afterwards, and remove the app from the business in Meta too. Meta has to be able to reach the server's `/webhook`, so locally that means your fixed ngrok domain. The super-admin sees the steps on the WhatsApp tab when they open a shop, but only the owner can connect. Meta lets the contacts and history syncs run once per onboarding, so reconnecting a number gets `(#4) Application request limit reached` for both; the set-up job marks them "already imported" (what came across the first time is still in the inbox) rather than failing.
 
@@ -132,7 +132,7 @@ Quick replies are edited on the **Shop details** page, one per line.
 Have the Admin Console inbox open on a laptop or tablet, and the customer phone in hand.
 
 1. **Sunday evening, shop closed.** On the customer phone, tap **Chat with us** on `/shop`. The instant reply says the shop is closed and when it reopens, with the menu.
-2. **Instant answers.** Menu → **Delivery question**, send a postcode: the charge and next delivery day appear immediately.
+2. **Instant answers.** Menu → **Delivery question**: the shop's delivery times, charges and areas appear immediately.
 3. **Wedding enquiry.** Menu → **Wedding or event**, fill in the form, and send an inspiration photo.
 4. **The inbox.** Within seconds it appears at the top of the inbox, marked **Waiting**, with the wedding details beside the chat and the photo inline.
 5. **Reply from the shop.** Tap a quick reply, add a sentence, press Enter. Send a bouquet photo. The customer phone receives both from the shop's number, and the conversation is no longer waiting.
@@ -146,7 +146,7 @@ See `DEPLOY.md`. Set `PUBLIC_URL` to your host's address so phone alerts link to
 
 ## Changing the shop's settings
 
-Almost everything is on the **Shop details** page: name, address, reply time, opening hours, delivery areas, greeting, quick replies, **bouquets** and the quiet time after a reply. Each bouquet has a name, price and description, and optionally a photo link and web page: on Instagram, "Bouquets and prices" then sends a swipeable carousel of cards (up to 10), each with its photo and a **View bouquet** button that opens the page; WhatsApp gets the text list. Anything else can still be changed by copying the shop's settings out to a file, editing it, and copying it back, then restarting the server:
+Almost everything is on the **Shop details** page: name, address, opening hours, greeting and quick replies. There's no bouquet list: a customer asking about bouquets or prices hears that every bouquet is made to order and is asked for the occasion, colours and budget. Anything else can still be changed by copying the shop's settings out to a file, editing it, and copying it back, then restarting the server:
 
 ```bash
 npm run shop-settings -- export          # writes shop-settings.json (add --shop=2 for another shop)
@@ -167,7 +167,7 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `admin.js`, `details.js`, `layout.js`, `stats.js` | Admin Console dashboard; the Shop details page; shared page layout; the 30-day summary |
 | `account.js`, `auth.js`, `totp.js`, `qr.js`, `email.js` | Sign-in pages and the super-admin's `/super`; the sign-in rules; authenticator codes; QR codes; sending email through Azure |
 | `shop-defaults.js`, `reset-authenticator.js`, `disconnect-shop.js` | The settings an invited shop starts with; `npm run reset-authenticator`; `npm run disconnect-shop` |
-| `conversation.js` | The customer conversation: menu, keywords, postcodes, bouquets, forms, handover |
+| `conversation.js` | The customer conversation: menu, keywords, bouquets, forms, handover |
 | `instagram.js`, `instagram-connect.js` | Instagram messages: the client, turning messages into quick replies and back, reply windows and the sender; connecting with Business Login, Meta's callbacks and token refresh |
 | `instagram-login.js` | Instagram Login instead of Unified Login (`INSTAGRAM_LOGIN=instagram`): the login link, 60-day tokens and their refresh, the same calls on graph.instagram.com |
 | `instagram-poll.js`, `instagram-check.js` | Fetching new Instagram messages when webhooks don't arrive; `npm run instagram-check` |
@@ -177,7 +177,7 @@ npm run shop-settings -- import          # replaces the shop's settings with sho
 | `enquiry-types.js`, `questions.js`, `enquiries-page.js` | Each shop's enquiry types and their checks; asking their questions in the chat, one at a time; the Enquiries tab and its preview |
 | `florist.js`, `scheduler.js` | Optional phone alerts and relay; digest, nudges and window warnings |
 | `flows.js`, `templates.js`, `setup-meta.js` | Enquiry labels and summaries (and reading old WhatsApp forms), message templates, and `npm run setup` (`shop "Name"` submits the templates on the account in .env, as connecting a shop does; `status` lists them) |
-| `hours.js`, `delivery.js`, `time.js` | Opening hours, delivery by postcode, UK-time helpers |
+| `hours.js`, `postcode.js`, `time.js` | Opening hours, finding a postcode in the shop's address (for the Maps button), UK-time helpers |
 | `store.js`, `migrations.js` | SQLite storage for shops, connections and each shop's data; numbered database upgrades, with a copy saved first |
 | `tokens.js`, `demo-import.js` | Encrypting shops' tokens (`TOKEN_KEYS`); moving `settings.json` and the `.env` WhatsApp values into the first shop |
 | `seed-demo.js` | `npm run seed-demo`: four weeks of made-up conversations (`--clear`, `--reseed`, `--shop=2`) |

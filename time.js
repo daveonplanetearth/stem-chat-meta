@@ -45,9 +45,9 @@ export function formatTime12(hhmm) {
   return m === 0 ? `${hour12}${suffix}` : `${hour12}:${String(m).padStart(2, "0")}${suffix}`;
 }
 
-// After the shop replies in a chat (inbox, WhatsApp Business app or a reply to a phone alert), the
-// assistant stays quiet in that chat until this time: the shop's quiet hours, 24 by default (B4).
-export function quietUntil(settings, now = new Date()) {
-  const hours = Number(settings?.quietHoursAfterReply) || 24;
-  return new Date(now.getTime() + hours * 60 * 60 * 1000);
-}
+// After the shop replies in a chat (inbox, WhatsApp Business app, Instagram app or a reply to a phone
+// alert), the assistant stays quiet in that chat for good: until someone presses "Hand back to
+// assistant" in the inbox. Stored as a far-off date so the handover columns work as before.
+export const UNTIL_HANDED_BACK = new Date("9999-12-31T23:59:59.000Z");
+// Handover reasons set by the shop replying, which only Hand back ends.
+export const STAFF_REPLY_REASONS = new Set(["team_replied", "florist_replied"]);

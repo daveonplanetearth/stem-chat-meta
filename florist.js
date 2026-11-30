@@ -6,7 +6,7 @@
 // about them: swipe right on the message in WhatsApp, or long-press and tap Reply.
 
 import { describeEnquiry, enquiryLabel, shortSummary } from "./flows.js";
-import { quietUntil } from "./time.js";
+import { UNTIL_HANDED_BACK } from "./time.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -146,7 +146,7 @@ export function handleFloristMessage({ message, store, settings, now = new Date(
     }
 
     store.markAnswered(customer, now);
-    store.setHandover(customer, "florist_replied", quietUntil(settings, now));
+    store.setHandover(customer, "florist_replied", UNTIL_HANDED_BACK);
 
     const toCustomer =
       message.type === "image"

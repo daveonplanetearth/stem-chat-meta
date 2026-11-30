@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { handleIncoming } from "./conversation.js";
-import { detailsComplete, normalisePhone, parseAlertsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
+import { detailsComplete, normalisePhone, parseMessagesForm, renderDetails } from "./details.js";
 import { closedMessage, openMessage } from "./hours.js";
+import { esc } from "./layout.js";
 import { newShopSettings } from "./shop-defaults.js";
 import { newShopStore } from "./test-helpers.js";
 
@@ -21,71 +22,111 @@ async function test(name, fn) {
   console.log(`ok - ${name}`);
 }
 
-await test("delivery areas: postcode areas are tidied, empty rows dropped, no same-day kept as empty", async () => {
-  const { settings: updated, errors } = parseDeliveryForm(
-    form({
-      zone_name_0: "Horsham", zone_outcodes_0: "rh12, RH13 rh12", zone_charge_0: "£5", zone_cutoff_0: "13:00",
-      zone_name_1: "", zone_outcodes_1: "", zone_charge_1: "",
-      zone_name_2: "Wider area", zone_outcodes_2: "BN44;RH6", zone_charge_2: "12.5", zone_cutoff_2: "",
-    }),
-    settings
-  );
-  assert.deepEqual(errors, []);
-  assert.deepEqual(updated.deliveryZones, [
-    { name: "Horsham", outcodes: ["RH12", "RH13"], charge: 5, sameDayCutoff: "13:00" },
-    { name: "Wider area", outcodes: ["BN44", "RH6"], charge: 12.5, sameDayCutoff: null },
-  ]);
-  assert.equal(updated.town, settings.town, "other settings are untouched");
-});
-
-await test("delivery areas: mistakes are explained in plain words", async () => {
-  const { errors } = parseDeliveryForm(
-    form({
-      zone_name_0: "", zone_outcodes_0: "RH12", zone_charge_0: "5",
-      zone_name_1: "Crawley", zone_outcodes_1: "RH12 1EE", zone_charge_1: "five", zone_cutoff_1: "1pm",
-      zone_name_2: "Town", zone_outcodes_2: "", zone_charge_2: "3",
-    }),
-    settings
-  );
-  const text = errors.join(" | ");
-  assert.match(text, /give the area a name/);
-  assert.match(text, /1EE isn't a postcode area/);
-  assert.match(text, /delivery charge in pounds/);
-  assert.match(text, /cut-off as a time/);
-  assert.match(text, /at least one postcode area/);
-  assert.match(text, /RH12 is in both/);
-});
-
-await test("what the assistant says: greeting and never-say are kept, empty ones cleared", async () => {
+await test("what the assistant says: the greeting is kept, an empty one cleared; there's no never-say field", async () => {
   const { settings: updated, errors } = parseMessagesForm(
-    form({ greeting: "  Hello {name}, welcome to Boulevard!  ", neverSay: "Never promise a design.", quickReplies: "Thanks!\n\n We'll call you. " }),
+    form({ greeting: "  Hello {name}, welcome to Boulevard!  ", quickReplies: "Thanks!\n\n We'll call you. " }),
     settings
   );
   assert.deepEqual(errors, []);
   assert.equal(updated.greeting, "Hello {name}, welcome to Boulevard!");
-  assert.equal(updated.neverSay, "Never promise a design.");
   assert.deepEqual(updated.quickReplies, ["Thanks!", "We'll call you."]);
-  const cleared = parseMessagesForm(form({ greeting: " ", neverSay: "", quickReplies: "" }), updated).settings;
+  const cleared = parseMessagesForm(form({ greeting: " ", quickReplies: "" }), updated).settings;
   assert.equal(cleared.greeting, null);
-  assert.equal(cleared.neverSay, null);
   assert.match(parseMessagesForm(form({ greeting: "x".repeat(301) }), settings).errors.join(), /up to 300/);
+  assert.doesNotMatch(renderDetails({ settings }), /neverSay|must never say/);
 });
 
-await test("quiet time is 1 to 72 hours; the alert mobile is no longer on the form, and one already saved is kept", async () => {
-  const saved = { ...settings, floristAlertPhone: "447700900999" };
-  const { settings: updated, errors } = parseAlertsForm(form({ floristAlertPhone: "07700 900111", quietHoursAfterReply: "6" }), saved);
+await test("there's no bouquets, quiet time, alert mobile, reply time or delivery areas on the page", async () => {
+  const html = renderDetails({ settings: { ...settings, floristAlertPhone: "447700900999" } });
+  assert.doesNotMatch(html, /floristAlertPhone|Your own mobile|quietHoursAfterReply|Quiet time|bouquet_name_|<h2>Bouquets|usualReplyTime|We usually reply|becomes your usual reply time|Delivery areas|zone_name_|delivery area/);
+});
+
+await test("the open-and-reply-time line can be turned off: the box saves, and the greeting leaves it out, open or closed", async () => {
+  assert.equal(parseMessagesForm(form({ greeting: "", showOpenStatus: "on" }), settings).settings.showOpenStatus, true);
+  assert.equal(parseMessagesForm(form({ greeting: "" }), settings).settings.showOpenStatus, false, "an unticked box isn't sent");
+
+  const off = { ...settings, showOpenStatus: false };
+  assert.equal(openMessage(off, "Emma"), "Hi Emma! Thanks for messaging Petal & Stem. Choose an option below, or just type your message.");
+  assert.equal(closedMessage(off, "Emma", sunday11am), openMessage(off, "Emma"), "the same whether open or closed");
+  assert.equal(openMessage({ ...off, greeting: "Hello {name}!" }, "Emma"), "Hello Emma! Choose an option below, or just type your message.");
+  assert.match(openMessage(settings, "Emma"), /One of the team will reply/, "on unless turned off");
+
+  const store = newShopStore();
+  const message = { from: "447700900302", id: "wamid.g1", type: "text", text: { body: "Hi" } };
+  const [menu] = await handleIncoming({ message, contact: { profile: { name: "Emma" } }, settings: off, store, now: sunday11am, options: {} });
+  assert.equal(menu.kind, "list");
+  assert.doesNotMatch(menu.body, /closed|reply/);
+});
+
+await test("the florist's own words for when open and when closed, with the reply time and next opening filled in", async () => {
+  const { settings: saved, errors } = parseMessagesForm(
+    form({ showOpenStatus: "on", openLine: "  We're in the shop, {name}: expect a reply {reply time}. ", closedLine: "Shop's shut! Back {next opening}." }),
+    settings
+  );
   assert.deepEqual(errors, []);
-  assert.equal(updated.quietHoursAfterReply, 6);
-  assert.equal(updated.floristAlertPhone, "447700900999", "not changed from the form");
-  assert.match(parseAlertsForm(form({ quietHoursAfterReply: "0" }), settings).errors.join(), /1 to 72/);
-  assert.match(parseAlertsForm(form({ quietHoursAfterReply: "2.5" }), settings).errors.join(), /whole number/);
-  assert.doesNotMatch(renderDetails({ settings: saved }), /floristAlertPhone|Your own mobile/);
+  assert.equal(saved.openLine, "We're in the shop, {name}: expect a reply {reply time}.");
+  assert.equal(
+    openMessage(saved, "Emma"),
+    `Hi Emma! Thanks for messaging Petal & Stem. We're in the shop, Emma: expect a reply soon. Choose an option below, or just type your message.`
+  );
+  assert.match(closedMessage(saved, "Emma", sunday11am), /^Thanks for your message, Emma! Shop's shut! Back (tomorrow|today|on \w+) at \d/);
+  assert.doesNotMatch(closedMessage(saved, "Emma", sunday11am), /\{/);
+
+  const cleared = parseMessagesForm(form({ showOpenStatus: "on", openLine: " ", closedLine: "" }), saved).settings;
+  assert.deepEqual([cleared.openLine, cleared.closedLine], [null, null], "emptied: back to the standard words");
+  assert.match(openMessage(cleared, "Emma"), /One of the team will reply/);
+  assert.match(parseMessagesForm(form({ closedLine: "x".repeat(301) }), settings).errors.join(), /When you're closed: up to 300/);
+
+  const unticked = parseMessagesForm(form({ openLine: "Kept" }), settings).settings;
+  assert.equal(unticked.openLine, "Kept", "kept while turned off, for when it's turned back on");
+  assert.doesNotMatch(openMessage(unticked, "Emma"), /Kept/);
+
+  const html = renderDetails({ settings: saved });
+  assert.ok(html.includes("We&#39;re in the shop, Emma: expect a reply") || html.includes("We're in the shop, Emma: expect a reply"), "the preview uses them");
+  assert.ok(html.includes("Shop&#39;s shut! Back") || html.includes("Shop's shut! Back"));
+  assert.match(html, /<textarea id="closedLine" name="closedLine"[^>]*>Shop(&#39;|')s shut! Back \{next opening\}\.<\/textarea>/);
 });
 
-await test("details are done once the town, address and a delivery area are in", async () => {
+await test("the messages section previews the greeting, open and closed, as customers get it", async () => {
+  const own = { ...settings, greeting: "Hello {name} & welcome!" };
+  const html = renderDetails({ settings: own });
+  assert.match(html, /<input type="checkbox" id="showOpenStatus" name="showOpenStatus" checked>/);
+  assert.ok(html.includes("When you&#39;re open") || html.includes("When you're open"));
+  assert.ok(html.includes("Hello Emma &amp; welcome!"), "the shop's greeting, with the sample name, escaped");
+  assert.ok(html.includes(esc("One of the team will reply soon.")), "the open status line");
+  assert.ok(html.includes("is closed right now"), "the closed version too");
+  assert.ok(html.includes('data-standard="Hi Emma! Thanks for messaging Petal &amp; Stem."'), "the standard greeting, for when the box is emptied");
+
+  const options = (page) => [...page.matchAll(/<div class="greet-options"[^>]*>(.*?)<\/div>/g)].map((m) => [...m[1].matchAll(/<span class="greet-option">(.*?)<\/span>/g)].map((o) => o[1]));
+  const titles = ["Wedding or event", "Funeral flowers", "Delivery question", "Opening hours", "Talk to the florist"];
+  assert.deepEqual(options(renderDetails({ settings: { ...own, enquiryTypes: undefined } })), [titles, titles], "the menu under both bubbles");
+  const corporate = { id: "corporate", menuTitle: "Office flowers & plants weekly", keywords: ["office"], questions: [] };
+  const shopMenu = [{ id: "hours", action: "hours" }, corporate];
+  assert.deepEqual(options(renderDetails({ settings: { ...own, enquiryTypes: shopMenu } }))[0], ["Opening hours", "Office flowers &amp; pl…"], "the shop's own menu, in its order, cut to Instagram's 20 characters");
+
+  const off = renderDetails({ settings: { ...own, showOpenStatus: false } });
+  assert.match(off, /<input type="checkbox" id="showOpenStatus" name="showOpenStatus">/);
+  assert.match(off, /<span data-status="openLine" data-standard="[^"]*" hidden>/);
+  assert.match(off, /<div class="status-lines" hidden>/);
+  for (const bubble of html.match(/<div class="greet-bubble">.*?<\/div>/gs)) assert.doesNotMatch(bubble, /\n/, "no line breaks inside the bubbles");
+  assert.match(off, /<div data-closed hidden>/);
+  assert.ok(off.includes("Every conversation starts with"));
+});
+
+await test("the address field is just Address, with a tip about the postcode and the Maps link", () => {
+  const html = renderDetails({ settings });
+  assert.match(html, /<label for="collectionAddress">Address<\/label>/);
+  assert.match(html, /<label>Opening hours<\/label>\s*<p class="muted small">The assistant uses these to tell customers whether you(&#39;|')re open/);
+  assert.match(renderDetails({ settings: { ...settings, collectionAddress: "12 West Street\nHorsham" } }), /<textarea id="collectionAddress" name="collectionAddress" rows="5"[^>]*>12 West Street\nHorsham<\/textarea>/, "on several lines");
+  assert.match(html, /Include the postcode, and the assistant can send customers a Google Maps link/);
+});
+
+await test("details are done once the address is in; there's no town", async () => {
   const fresh = newShopSettings("Boulevard");
   assert.equal(detailsComplete(fresh), false);
-  assert.equal(detailsComplete({ ...fresh, town: "Horsham", collectionAddress: "1 West St" }), false);
+  assert.equal(detailsComplete({ ...fresh, collectionAddress: "1 West St" }), true);
+  assert.ok(!("town" in fresh));
+  assert.doesNotMatch(renderDetails({ settings }), /name="town"|>Town</);
   assert.equal(detailsComplete(settings), true);
 });
 
@@ -107,14 +148,14 @@ await test("a shop with no bouquets listed asks for the occasion and budget inst
 await test("the page shows every section, keeps rejected typing, and escapes what owners type", async () => {
   const html = renderDetails({
     settings: { ...settings, shopName: "<b>Shop</b>" },
-    section: "delivery",
-    errors: ["Horsham: enter the delivery charge in pounds, e.g. 5 or 7.50."],
-    formValues: { ...settings, deliveryZones: [{ name: "Typed area", outcodes: ["RH12"], charge: 0, sameDayCutoff: null }] },
+    section: "about",
+    errors: ["Address can't be empty."],
+    formValues: { ...settings, collectionAddress: "Typed address" },
   });
-  for (const title of ["About the shop and opening hours", "Delivery areas", "What the assistant says", "Quiet time after you reply"]) {
-    assert.ok(html.includes(title), title);
-  }
-  assert.ok(html.includes("Typed area"));
+  const titles = ["About the shop and opening hours", "What the assistant says"];
+  for (const title of titles) assert.ok(html.includes(title), title);
+  assert.deepEqual(titles.map((t) => html.indexOf(t)), titles.map((t) => html.indexOf(t)).toSorted((a, b) => a - b), "in this order");
+  assert.ok(html.includes("Typed address"));
   assert.ok(html.includes("Not saved"));
   assert.ok(!html.includes("<b>Shop</b>"));
   assert.ok(html.includes('action="/admin/details/about#about"'));

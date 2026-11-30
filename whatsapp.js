@@ -47,6 +47,17 @@ export function createSender({
           },
         };
 
+      case "link":
+        return {
+          ...base,
+          type: "interactive",
+          interactive: {
+            type: "cta_url",
+            body: { text: reply.body },
+            action: { name: "cta_url", parameters: { display_text: reply.button, url: reply.url } },
+          },
+        };
+
       case "flow":
         return {
           ...base,

@@ -18,11 +18,9 @@ const DAY = 24 * 60 * 60 * 1000;
 const SETTINGS_FIELDS = [
   { key: "openingHours", column: "opening_hours", json: true },
   { key: "closedDays", column: "closed_days", json: true },
-  { key: "deliveryZones", column: "delivery_zones", json: true },
   { key: "greeting", column: "greeting" },
   { key: "neverSay", column: "never_say" },
   { key: "quietHoursAfterReply", column: "quiet_hours_after_reply", fallback: 24 },
-  { key: "town", column: "town" },
   { key: "collectionAddress", column: "collection_address" },
   { key: "usualReplyTime", column: "usual_reply_time" },
   { key: "floristAlertPhone", column: "florist_alert_phone" },

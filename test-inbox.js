@@ -200,14 +200,25 @@ await test("replying sends from the shop, marks it answered and pauses the assis
   assert.equal(store.getState(CUSTOMER).handover_reason, "team_replied");
 });
 
-await test("after an inbox reply the assistant stays quiet for the shop's quiet hours", async () => {
+await test("after an inbox reply the assistant stays quiet, even when the customer asks for the menu, until it's handed back", async () => {
   const store = newShopStore();
   await customerSays(store, CUSTOMER, "Can I speak to someone?", new Date(Date.now() - HOUR));
-  const { ctx } = fakeCtx(store, { getSettings: () => ({ ...settings, quietHoursAfterReply: 6 }) });
-  const before = Date.now();
+  const { ctx } = fakeCtx(store);
   await call(ctx, "POST", `/admin/api/conversations/${CUSTOMER}/reply`, { text: "On it!" });
-  const quietFor = new Date(store.getState(CUSTOMER).handover_until).getTime() - before;
-  assert.ok(quietFor >= 6 * HOUR - 1000 && quietFor <= 6 * HOUR + 1000, `quiet for ${quietFor / HOUR} hours`);
+  assert.equal(store.getState(CUSTOMER).handover_until, "9999-12-31T23:59:59.000Z");
+
+  const nextYear = new Date(Date.now() + 365 * 24 * HOUR);
+  for (const text of ["Thanks!", "menu"]) {
+    const message = { from: CUSTOMER, id: `wamid.${text}`, type: "text", text: { body: text } };
+    const replies = await handleIncoming({ message, contact: { profile: { name: "Emma" } }, settings, store, now: nextYear, options: {} });
+    assert.ok(!replies.some((r) => r.to !== "florist"), `the assistant answered "${text}"`);
+  }
+  assert.equal(store.getState(CUSTOMER).handover_reason, "team_replied");
+
+  await call(ctx, "POST", `/admin/api/conversations/${CUSTOMER}/hand-back`);
+  const message = { from: CUSTOMER, id: "wamid.after", type: "text", text: { body: "menu" } };
+  const replies = await handleIncoming({ message, contact: { profile: { name: "Emma" } }, settings, store, now: nextYear, options: {} });
+  assert.ok(replies.some((r) => r.to !== "florist"), "the assistant answers again once handed back");
 });
 
 await test("replies are refused when empty, when the window has closed, or without the inbox header", async () => {
@@ -325,7 +336,7 @@ await test("the inbox page is served with its script, and its settings can't bre
 
 await test("quick replies can be edited in the settings form", () => {
   const form = new URLSearchParams();
-  for (const [k, v] of Object.entries({ shopName: "Petal & Stem", town: "Horsham", collectionAddress: "1 Example Lane", usualReplyTime: "within an hour" })) {
+  for (const [k, v] of Object.entries({ shopName: "Petal & Stem", collectionAddress: "1 Example Lane" })) {
     form.set(k, v);
   }
   for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]) {

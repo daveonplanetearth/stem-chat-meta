@@ -216,7 +216,7 @@ async function handleInstagramEvent(event, shop, now = new Date()) {
   if (read.kind === "echo") {
     if (claimEcho(shop.instagramAccountId, read.to, read.text)) return;
     const echo = { id: read.id, to: read.to, timestamp: read.at.getTime() / 1000, type: "text", text: { body: read.body } }; // Instagram times are in milliseconds
-    if (recordAppEcho(store, echo, new Date(), shop.getSettings())) console.log(`Team replied to ${read.to} from the Instagram app`);
+    if (recordAppEcho(store, echo, new Date())) console.log(`Team replied to ${read.to} from the Instagram app`);
     return;
   }
   if (read.kind !== "message") return;
@@ -243,7 +243,7 @@ async function handleInstagramEvent(event, shop, now = new Date()) {
 
     const contact = { profile: { name: profile?.name ?? null } };
     const options = { ...shop.options, enabled: shop.isEnabled() };
-    const outgoing = await handleIncoming({ message: read.message, contact, settings: shop.getSettings(), store, deliveryLookups: shop.deliveryLookups, options });
+    const outgoing = await handleIncoming({ message: read.message, contact, settings: shop.getSettings(), store, options });
     // A story reply is saved as the conversation read it; the inbox shows it as a story reply.
     if (read.message.type === "text" && read.body !== read.message.text.body) store.updateMessageBody(read.message.id, read.body);
     if (outgoing.length === 0) console.log("No reply needed");
@@ -279,7 +279,7 @@ async function handleShopEvent(value, shop, field = "messages", ctx = {}) {
       // The florist's replies always go through; automatic replies follow the Admin Console switch.
       const outgoing = fromFlorist
         ? handleFloristMessage({ message, store, settings, options })
-        : await handleIncoming({ message, contact, settings, store, deliveryLookups: shop.deliveryLookups, options: { ...options, enabled: shop.isEnabled() } });
+        : await handleIncoming({ message, contact, settings, store, options: { ...options, enabled: shop.isEnabled() } });
 
       if (outgoing.length === 0) console.log("No reply needed");
       for (const reply of outgoing) {
@@ -290,7 +290,7 @@ async function handleShopEvent(value, shop, field = "messages", ctx = {}) {
 
   // Replies the team typed in the WhatsApp Business app (coexistence), so the inbox shows them.
   for (const echo of value.message_echoes ?? []) {
-    if (recordAppEcho(store, echo, new Date(), shop.getSettings())) console.log(`Team replied to ${echo.to} from the WhatsApp Business app`);
+    if (recordAppEcho(store, echo, new Date())) console.log(`Team replied to ${echo.to} from the WhatsApp Business app`);
   }
 
   for (const status of value.statuses ?? []) {

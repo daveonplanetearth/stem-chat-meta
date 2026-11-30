@@ -8,7 +8,7 @@
 import { handleEnquiries } from "./enquiries-page.js";
 import { handlePosts } from "./posts-page.js";
 import { features } from "./features.js";
-import { DAYS, SECTIONS, detailsComplete, parseAlertsForm, parseBouquetsForm, parseDeliveryForm, parseMessagesForm, renderDetails } from "./details.js";
+import { DAYS, SECTIONS, detailsComplete, parseMessagesForm, renderDetails } from "./details.js";
 import { enquiryTypesFor } from "./enquiry-types.js";
 import { enquiryLabel, shortSummary } from "./flows.js";
 import { formatOpeningHours, isOpenNow, nextOpening } from "./hours.js";
@@ -16,12 +16,15 @@ import { handleInbox, waitingCount } from "./inbox.js";
 import { PRODUCT, adminHeader, esc, footer, page } from "./layout.js";
 import { formatMinutes, summarise } from "./stats.js";
 
-// The dashboard's bars: the shop's enquiry types, then talking to the florist and other messages.
+// The dashboard's bars: the shop's enquiry types that ask questions, then talking to the florist (by the
+// shop's name for it) and other messages. Delivery and opening hours don't make enquiries.
 function typeBars(settings, byType) {
-  const types = enquiryTypesFor(settings).map((t) => [t.id, t.menuTitle]);
+  const all = enquiryTypesFor(settings);
+  const types = all.filter((t) => !t.action).map((t) => [t.id, t.menuTitle]);
   const known = new Set(types.map(([id]) => id));
   const others = Object.keys(byType).filter((id) => !known.has(id) && id !== "florist" && id !== "general" && byType[id] > 0);
-  return [...types, ...others.map((id) => [id, enquiryLabel(id)]), ["florist", "Talk to florist"], ["general", "Message"]];
+  const florist = all.find((t) => t.action === "florist")?.menuTitle ?? "Talk to florist";
+  return [...types, ...others.map((id) => [id, enquiryLabel(id)]), ["florist", florist], ["general", "Message"]];
 }
 
 // --- Settings form ---
@@ -38,9 +41,9 @@ export function parseSettingsForm(form, current) {
 
   const settings = structuredClone(current);
   settings.shopName = text("shopName", "Shop name", 40);
-  settings.town = text("town", "Town", 40);
-  settings.collectionAddress = text("collectionAddress", "Address", 120);
-  settings.usualReplyTime = text("usualReplyTime", "Usual reply time", 40);
+  // The address can be on several lines: each is tidied, and empty ones dropped.
+  form.set("collectionAddress", String(form.get("collectionAddress") ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join("\n"));
+  settings.collectionAddress = text("collectionAddress", "Address", 200);
 
   const time = /^([01]\d|2[0-3]):[0-5]\d$/;
   const openingHours = {};
@@ -70,7 +73,7 @@ export function parseSettingsForm(form, current) {
     if (lines.some((l) => l.length > 300)) errors.push("Each quick reply can be up to 300 characters.");
     settings.quickReplies = lines.slice(0, 10);
   }
-  // Delivery days follow the opening days.
+  // The days the shop is closed, from the opening hours.
   settings.closedDays = DAYS.filter((d) => openingHours[d] === null);
   if (settings.closedDays.length === 7) errors.push("The shop needs to be open at least one day.");
 
@@ -182,9 +185,6 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
         <h2>Shop details</h2>
         <p class="muted">Used in replies straight away:</p>
         <p>${esc(formatOpeningHours(settings)).replace(/\n/g, "<br>")}</p>
-        <p>${(settings.deliveryZones ?? []).length
-          ? `Delivering to ${esc(settings.deliveryZones.map((z) => z.name).join(", "))}.`
-          : "No delivery areas yet, so the assistant can't answer delivery questions."}</p>
         <p><a href="/admin/details">Change your shop details</a></p>
       </section>
     </main>
@@ -280,11 +280,11 @@ export async function handleAdmin({ req, res, url, readBody, ctx }) {
     return true;
   }
 
-  const detailsSection = url.pathname.match(/^\/admin\/details\/(about|delivery|messages|bouquets|alerts)$/);
+  const detailsSection = url.pathname.match(/^\/admin\/details\/(about|messages)$/);
   if (detailsSection && req.method === "POST") {
     const section = detailsSection[1];
     const form = new URLSearchParams((await readBody(req)).toString("utf8"));
-    const parse = { about: parseSettingsForm, delivery: parseDeliveryForm, messages: parseMessagesForm, bouquets: parseBouquetsForm, alerts: parseAlertsForm }[section];
+    const parse = { about: parseSettingsForm, messages: parseMessagesForm }[section];
     const { settings, errors } = parse(form, ctx.getSettings());
     if (errors.length) {
       details(400, { section, errors, formValues: settings });

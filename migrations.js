@@ -489,6 +489,174 @@ export const MIGRATIONS = [
       addColumns(db, "sessions", { review_link_id: "INTEGER REFERENCES review_links (id)" });
     },
   },
+  {
+    version: 15,
+    name: "The assistant stays quiet after the shop replies until it's handed back",
+    // A shop reply used to pause the assistant for the shop's quiet hours. Now it pauses it until
+    // someone presses Hand back in the inbox, so chats paused that way now stay paused.
+    // shop_settings.quiet_hours_after_reply is no longer used.
+    up(db) {
+      db.prepare(`
+        UPDATE conversation_state SET handover_until = '9999-12-31T23:59:59.000Z'
+        WHERE handover_reason IN ('team_replied', 'florist_replied') AND handover_until > ?
+      `).run(new Date().toISOString());
+    },
+  },
+  {
+    version: 16,
+    name: "Bouquets cleared",
+    // Bouquets were taken off Shop details and the menu: asking about bouquets or prices gets the
+    // "made to order" reply, so saved bouquets (shop_settings.extra's products) are removed.
+    up(db) {
+      db.exec(`UPDATE shop_settings SET extra = json_remove(extra, '$.products') WHERE json_type(extra, '$.products') IS NOT NULL`);
+    },
+  },
+  {
+    version: 17,
+    name: "Delivery, opening hours and talk to the florist become enquiry types",
+    // They were always at the end of the menu. Now they're built-in enquiry types (enquiry-types.js) a
+    // shop can move, remove and reword, so a shop that saved its own enquiry types gets them at the end
+    // of its list, as before. Only their ids are saved: the rest is filled in from Stem Chat's words.
+    // Names a shop gave them before (shop_settings.extra's menuOptions) are carried over.
+    up(db) {
+      const rows = db.prepare(`SELECT shop_id, extra FROM shop_settings`).all();
+      const save = db.prepare(`UPDATE shop_settings SET extra = ? WHERE shop_id = ?`);
+      for (const row of rows) {
+        const extra = JSON.parse(row.extra ?? "{}");
+        if (!Array.isArray(extra.enquiryTypes) && !extra.menuOptions) continue;
+        const own = extra.menuOptions ?? {};
+        delete extra.menuOptions;
+        if (Array.isArray(extra.enquiryTypes) && !extra.enquiryTypes.some((t) => t.action)) {
+          for (const action of ["delivery", "hours", "florist"]) {
+            const type = { id: action, action };
+            if (own[action]?.title) type.menuTitle = own[action].title;
+            if (own[action]?.description) type.menuDescription = own[action].description;
+            extra.enquiryTypes.push(type);
+          }
+        }
+        save.run(JSON.stringify(extra), row.shop_id);
+      }
+    },
+  },
+  {
+    version: 18,
+    name: "Built-in enquiry types keep only the words a shop changed",
+    // Saving a built-in type's editor used to keep all its words, so a shop that saved Opening hours
+    // kept that reply even as Stem Chat's changed. Words the same as Stem Chat's (now, or the opening
+    // hours replies with the {map link} placeholder that came before the Google Maps button) are
+    // dropped, so they follow Stem Chat's again; words a shop wrote itself are kept.
+    up(db) {
+      // Stem Chat's words on 30 Nov 2026, written out so this migration never changes.
+      const standard = {
+        "delivery": {
+          "menuTitle": "Delivery question",
+          "menuDescription": "Check delivery to your postcode",
+          "keywords": [
+            "deliver",
+            "delivers",
+            "delivery",
+            "deliveries",
+            "delivering",
+            "delivered"
+          ],
+          "reply": "Of course! What's the delivery postcode? For example: RH12 1EE",
+          "replyClosed": ""
+        },
+        "hours": {
+          "menuTitle": "Opening hours",
+          "menuDescription": "When we're open and where to find us",
+          "keywords": [
+            "open",
+            "opening",
+            "hours",
+            "close",
+            "closing",
+            "what time",
+            "address",
+            "where are you",
+            "located",
+            "location",
+            "find you",
+            "directions",
+            "parking"
+          ],
+          "reply": "Our opening hours:\n{hours}\n\nWe're open now.\n\nYou'll find us at {address}.",
+          "replyClosed": "Our opening hours:\n{hours}\n\nWe're closed right now and will reply {when}.\n\nYou'll find us at {address}.",
+          "mapButton": true
+        },
+        "florist": {
+          "menuTitle": "Talk to the florist",
+          "menuDescription": "Send a message to the team",
+          "keywords": [
+            "real person",
+            "human",
+            "someone",
+            "speak to",
+            "talk to",
+            "call me",
+            "ring me"
+          ],
+          "reply": "No problem, I've let the team know. Just type your message here and one of us will reply {when}.",
+          "replyClosed": "No problem, I've let the team know. We're closed right now, so we'll reply {when}. Just type your message here."
+        }
+      };
+      const before = {
+        hours: {
+          reply: "Our opening hours:\n{hours}\n\nWe're open now.\n\nYou'll find us at {address}.\n{map link}",
+          replyClosed: "Our opening hours:\n{hours}\n\nWe're closed right now and will reply {when}.\n\nYou'll find us at {address}.\n{map link}",
+        },
+      };
+      const rows = db.prepare(`SELECT shop_id, extra FROM shop_settings WHERE json_type(extra, '$.enquiryTypes') = 'array'`).all();
+      const save = db.prepare(`UPDATE shop_settings SET extra = ? WHERE shop_id = ?`);
+      for (const row of rows) {
+        const extra = JSON.parse(row.extra);
+        let changed = false;
+        extra.enquiryTypes = extra.enquiryTypes.map((type) => {
+          if (!type?.action) return type;
+          const original = standard[type.action] ?? {};
+          const kept = { ...type };
+          for (const field of ["menuTitle", "menuDescription", "keywords", "reply", "replyClosed", "mapButton"]) {
+            if (!(field in kept)) continue;
+            const same = (value) => value !== undefined && JSON.stringify(kept[field]) === JSON.stringify(value);
+            if (same(original[field]) || same(before[type.action]?.[field])) {
+              delete kept[field];
+              changed = true;
+            }
+          }
+          return kept;
+        });
+        if (changed) save.run(JSON.stringify(extra), row.shop_id);
+      }
+    },
+  },
+  {
+    version: 19,
+    name: "Delivery areas and the postcode check removed",
+    // Delivery question now sends the shop's own delivery information (enquiry-types.js) instead of
+    // checking a customer's postcode against the shop's delivery areas. The areas are removed
+    // (shop_settings.delivery_zones, and any copy in extra), and so is any chat still waiting for a
+    // postcode (conversation_state.awaiting).
+    up(db) {
+      db.exec(`
+        ALTER TABLE shop_settings DROP COLUMN delivery_zones;
+        UPDATE shop_settings SET extra = json_remove(extra, '$.deliveryZones') WHERE json_type(extra, '$.deliveryZones') IS NOT NULL;
+        UPDATE conversation_state SET awaiting = NULL WHERE awaiting = 'postcode';
+      `);
+    },
+  },
+  {
+    version: 20,
+    name: "Town removed",
+    // The town was only shown in the footer of WhatsApp's menu ("Petal & Stem, Horsham"), which now
+    // shows just the shop's name; the address (on several lines) can hold the town. Saved towns are
+    // removed (shop_settings.town, and any copy in extra).
+    up(db) {
+      db.exec(`
+        ALTER TABLE shop_settings DROP COLUMN town;
+        UPDATE shop_settings SET extra = json_remove(extra, '$.town') WHERE json_type(extra, '$.town') IS NOT NULL;
+      `);
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

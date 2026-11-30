@@ -34,9 +34,13 @@ export function nextOpening(settings, now = new Date()) {
   return null;
 }
 
-// "within 30 minutes" when open, "when we open on Tuesday at 8:30am" when closed.
+// When the team will reply while the shop's open. Shops used to choose a usual reply time ("within an
+// hour"); that was taken off (30 Nov 2026), so the assistant no longer promises one.
+export const OPEN_REPLY = "soon";
+
+// When the team will reply: "soon" when open, "when we open on Tuesday at 8:30am" when closed.
 export function replyWhen(settings, now = new Date()) {
-  if (isOpenNow(settings, now)) return settings.usualReplyTime ?? "shortly";
+  if (isOpenNow(settings, now)) return OPEN_REPLY;
   const next = nextOpening(settings, now);
   return next ? `when we open ${next.when} at ${next.time}` : "as soon as we can";
 }
@@ -76,26 +80,60 @@ export function formatOpeningHours(settings) {
   return lines.join("\n");
 }
 
-// Greeting for customers who contact the shop while it's closed (sent with the menu).
-// The shop's own greeting from Shop details ({name} becomes the customer's name), or the standard one.
-function hello(settings, name, standard) {
-  return settings.greeting ? settings.greeting.replaceAll("{name}", name) : standard;
-}
+// The greeting sent with the menu at the start of a conversation, in three parts:
+//   hello   the shop's own greeting from Shop details, or the standard one
+//   status  whether the shop is open and when it will reply: the shop's own "when you're open" and
+//           "when you're closed" words (settings.openLine, settings.closedLine), or the standard ones.
+//           Left out when the shop turns it off (settings.showOpenStatus === false).
+//   invite  what to do next
+// The shop's words can use these, filled in when the greeting is sent:
+export const PLACEHOLDERS = {
+  name: "{name}", // the customer's name
+  replyTime: "{reply time}", // "soon": kept for words saved while shops set a usual reply time
+  nextOpening: "{next opening}", // when the shop next opens, e.g. "tomorrow at 8:30am"
+};
+// The Shop details preview (details.js) shows these parts, so it matches what customers get.
+export const showsOpenStatus = (settings) => settings.showOpenStatus !== false;
 
-export function closedMessage(settings, name, now = new Date()) {
+// What the placeholders become for this customer, now.
+export function placeholderValues(settings, name, now = new Date()) {
   const next = nextOpening(settings, now);
-  const reopen = next ? `We'll reply when we open ${next.when} at ${next.time}.` : "We'll reply as soon as we can.";
-  return (
-    `${hello(settings, name, `Thanks for your message, ${name}!`)} ${settings.shopName} is closed right now. ${reopen} ` +
-    `In the meantime, choose an option below and I'll help where I can.`
-  );
+  return { name, replyTime: OPEN_REPLY, nextOpening: next ? `${next.when} at ${next.time}` : "next" };
 }
 
-// Greeting for customers who contact the shop while it's open (sent with the menu).
+export function fillPlaceholders(text, values) {
+  return Object.entries(PLACEHOLDERS).reduce((t, [key, token]) => t.replaceAll(token, values[key]), text);
+}
+
+// The standard status lines, for when the shop hasn't written its own.
+export function standardStatus(settings, values, open) {
+  if (open) return `One of the team will reply ${values.replyTime}.`;
+  const reopen = values.nextOpening !== "next" ? `We'll reply when we open ${values.nextOpening}.` : "We'll reply as soon as we can.";
+  return `${settings.shopName} is closed right now. ${reopen}`;
+}
+
+export function greetingParts(settings, name, { open, now = new Date() }) {
+  const values = placeholderValues(settings, name, now);
+  const own = settings.greeting ? fillPlaceholders(settings.greeting, values) : null;
+  if (!showsOpenStatus(settings)) {
+    return { hello: own ?? `Hi ${name}! Thanks for messaging ${settings.shopName}.`, status: null, invite: "Choose an option below, or just type your message." };
+  }
+  const line = open ? settings.openLine : settings.closedLine;
+  const status = line ? fillPlaceholders(line, values) : standardStatus(settings, values, open);
+  if (open) {
+    return { hello: own ?? `Hi ${name}! Thanks for messaging ${settings.shopName}.`, status, invite: "Choose an option below, or just type your message." };
+  }
+  return { hello: own ?? `Thanks for your message, ${name}!`, status, invite: "In the meantime, choose an option below and I'll help where I can." };
+}
+
+const joinParts = ({ hello, status, invite }) => [hello, status, invite].filter(Boolean).join(" ");
+
+// Greeting for customers who contact the shop while it's closed.
+export function closedMessage(settings, name, now = new Date()) {
+  return joinParts(greetingParts(settings, name, { open: false, now }));
+}
+
+// Greeting for customers who contact the shop while it's open.
 export function openMessage(settings, name) {
-  const replyTime = settings.usualReplyTime ?? "shortly";
-  return (
-    `${hello(settings, name, `Hi ${name}! Thanks for messaging ${settings.shopName}.`)} One of the team will reply ${replyTime}. ` +
-    `Choose an option below, or just type your message.`
-  );
+  return joinParts(greetingParts(settings, name, { open: true }));
 }

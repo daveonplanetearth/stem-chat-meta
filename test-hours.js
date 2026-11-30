@@ -60,9 +60,10 @@ test("closed message says when they'll hear back", () => {
   assert.match(msg, /choose an option below/);
 });
 
-test("open message gives the usual reply time", () => {
+test("open message says the team will reply soon, never a reply time the shop saved before", () => {
   const msg = openMessage(settings, "Emma");
-  assert.ok(msg.includes(`reply ${settings.usualReplyTime}`));
+  assert.ok(msg.includes("One of the team will reply soon."));
+  assert.ok(!msg.includes(settings.usualReplyTime), "the old setting is ignored");
 });
 
 test("never-open shop still gives a sensible message", () => {

@@ -1,6 +1,5 @@
 {
   "shopName": "My Florist",
-  "town": "Horsham",
   "collectionAddress": "Horsham RH12 1NU (demo shop)",
   "usualReplyTime": "the same day",
   "openingHours": {
@@ -36,41 +35,6 @@
     "Our hand-tied bouquets start from £35.",
     "We'd love to help. Could we give you a quick call to talk it through?",
     "Yes can you send me your address please"
-  ],
-  "deliveryZones": [
-    {
-      "name": "Horsham",
-      "outcodes": [
-        "RH12",
-        "RH13"
-      ],
-      "charge": 5,
-      "sameDayCutoff": "13:00"
-    },
-    {
-      "name": "Nearby villages and Crawley",
-      "outcodes": [
-        "RH10",
-        "RH11",
-        "RH14",
-        "RH20"
-      ],
-      "charge": 8,
-      "sameDayCutoff": "12:00"
-    },
-    {
-      "name": "Wider area",
-      "outcodes": [
-        "RH6",
-        "RH15",
-        "RH16",
-        "RH17",
-        "BN5",
-        "BN44"
-      ],
-      "charge": 12,
-      "sameDayCutoff": null
-    }
   ],
   "products": [
     {

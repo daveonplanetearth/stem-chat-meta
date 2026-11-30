@@ -63,6 +63,21 @@ await test("a message is sent from the shop's own number with its own token, and
   assert.equal(store.conversationMessages(CUSTOMER)[0].body, "Hello");
 });
 
+await test("a link message is sent with its button (Open in Google Maps), and saved with its text", async () => {
+  const database = openDatabase(":memory:");
+  const store = database.forShop(database.createShop({ name: "Petal & Stem" }));
+  const meta = fakeMeta();
+  const { sendOutgoing } = createSender({ store, phoneNumberId: "pn.a", accessToken: "token-a", fetch: meta.fetch });
+  const url = "https://www.google.com/maps/search/?api=1&query=RH12%201EE";
+  await quietly(() => sendOutgoing({ kind: "link", body: "You'll find us at RH12 1EE.", button: "Open in Google Maps", url }, CUSTOMER));
+  assert.deepEqual(meta.requests[0].body.interactive, {
+    type: "cta_url",
+    body: { text: "You'll find us at RH12 1EE." },
+    action: { name: "cta_url", parameters: { display_text: "Open in Google Maps", url } },
+  });
+  assert.equal(store.conversationMessages(CUSTOMER)[0].body, "You'll find us at RH12 1EE.");
+});
+
 await test("without a token nothing is sent to Meta", async () => {
   const database = openDatabase(":memory:");
   const store = database.forShop(database.createShop({ name: "Petal & Stem" }));

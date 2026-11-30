@@ -107,10 +107,8 @@ test("shop settings are saved whole, keep unknown fields, and rename the shop", 
   assert.equal(store.getSettings(), null);
   const settings = {
     shopName: "Petal and Stem",
-    town: "Horsham",
     openingHours: { Monday: null, Tuesday: { open: "08:30", close: "17:30" } },
     closedDays: ["Monday"],
-    deliveryZones: [{ name: "Horsham", outcodes: ["RH12"], charge: 5 }],
     quickReplies: ["Thanks!"],
     products: [{ name: "Hand-tied bouquet", from: 35 }],
     quietHoursAfterReply: 6,

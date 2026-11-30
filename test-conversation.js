@@ -1,19 +1,15 @@
-// Offline tests for the whole conversation. Uses an in-memory database and fake postcode lookups.
+// Offline tests for the whole conversation. Uses an in-memory database.
 // Run: npm test
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { detectIntent, findProductMention, handleIncoming, menuMessage } from "./conversation.js";
+import { detectIntent, handleIncoming, menuMessage } from "./conversation.js";
 import { formatOpeningHours } from "./hours.js";
 import { DEFAULT_ENQUIRY_TYPES } from "./enquiry-types.js";
 import { questionMessage } from "./questions.js";
 import { newShopStore } from "./test-helpers.js";
 
 const settings = JSON.parse(fs.readFileSync(new URL("./test-settings.json", import.meta.url), "utf8"));
-const deliveryLookups = {
-  postcode: async (pc) => (pc === "RH13 1EE" ? { postcode: pc, outcode: "RH13", area: "Horsham" } : null),
-  outcode: async () => null,
-};
 
 // UK times in October 2026 (BST = UTC+1)
 const tuesday10am = new Date("2026-10-20T09:00:00Z");
@@ -29,18 +25,18 @@ function makeChat({ allowReset = false, floristEnabled = false } = {}) {
     store,
     async say(text, now) {
       const message = { from, id: `wamid.${++counter}`, type: "text", text: { body: text } };
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
+      return handleIncoming({ message, contact, settings, store, now, options });
     },
     async tap(id, title, now, kind = "list_reply") {
       const message = { from, id: `wamid.${++counter}`, type: "interactive", interactive: { type: kind, [kind]: { id, title } } };
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
+      return handleIncoming({ message, contact, settings, store, now, options });
     },
     async photo(caption, now) {
       const message = { from, id: `wamid.${++counter}`, type: "image", image: { id: "media-1", caption } };
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups, options });
+      return handleIncoming({ message, contact, settings, store, now, options });
     },
     async resend(message, now) {
-      return handleIncoming({ message, contact, settings, store, now, deliveryLookups });
+      return handleIncoming({ message, contact, settings, store, now });
     },
   };
 }
@@ -76,7 +72,7 @@ await test("first message while open gets the open greeting with the menu", asyn
   const chat = makeChat();
   const [reply] = await chat.say("Hi there", tuesday10am);
   assert.equal(reply.kind, "list");
-  assert.ok(reply.body.includes(settings.usualReplyTime));
+  assert.ok(reply.body.includes("will reply soon"));
 });
 
 await test("a follow-up message is left for the team", async () => {
@@ -101,13 +97,17 @@ await test("typing 'are you open tomorrow?' answers with the hours", async () =>
   assert.match(reply.body, /We're open now/);
 });
 
-await test("tapping Delivery asks for the postcode, then checks it", async () => {
-  const chat = makeChat();
-  const [ask] = await chat.tap("delivery", "Delivery question", tuesday10am);
-  assert.match(ask.body, /What's the delivery postcode/);
-  const [answer] = await chat.say("rh131ee", tuesday10am);
-  assert.match(answer.body, /£5\.00/);
-  assert.match(answer.body, /delivery today/);
+await test("tapping Delivery sends the shop's delivery information; a postcode isn't checked, it goes to the team", async () => {
+  const chat = makeChat({ floristEnabled: true });
+  const [info, ...more] = await chat.tap("delivery", "Delivery question", tuesday10am);
+  assert.equal(info.kind, "text");
+  assert.match(info.body, /^Flower Delivery Service\n\nSame Day Delivery\nOrder by 1pm/);
+  assert.match(info.body, /Please note: We can't guarantee delivery to Gatwick Airport, so please call us to check\.$/);
+  assert.deepEqual(more, [], "nothing else, and nothing waits for a postcode");
+  assert.equal(chat.store.getState("447700900001").awaiting, null);
+  const replies = await chat.say("rh131ee", tuesday10am);
+  assert.ok(replies.some((r) => r.to === "florist" && /rh131ee/.test(r.body)), "passed to the team");
+  assert.ok(!replies.some((r) => /£|deliver to|isn't a UK postcode/i.test(r.body ?? "")), "not checked");
 });
 
 const later = (minutes) => new Date(tuesday10am.getTime() + minutes * 60 * 1000);
@@ -222,7 +222,7 @@ await test("'menu' ends the questions; a day later, or once the team has answere
 });
 
 await test("every question fits WhatsApp's limits", () => {
-  for (const type of DEFAULT_ENQUIRY_TYPES) {
+  for (const type of DEFAULT_ENQUIRY_TYPES.filter((t) => !t.action)) {
     type.questions.forEach((step, i) => {
       const m = questionMessage(step, { intro: i === 0 ? type.intro : null });
       if (m.kind === "buttons") {
@@ -261,25 +261,21 @@ await test("handover lasts 24 hours, then the bot can greet again", async () => 
   assert.equal(reply.kind, "list");
 });
 
-await test("a message from an 'Ask on WhatsApp' link answers about that bouquet", async () => {
-  const chat = makeChat();
-  const [reply] = await chat.say("Hi! I'd like to ask about the Pastel Hand-Tied (£45).", tuesday10am);
-  assert.equal(reply.kind, "buttons");
-  assert.match(reply.body, /Pastel Hand-Tied is £45/);
-  assert.deepEqual(reply.buttons.map((b) => b.id), ["delivery", "florist", "menu"]);
-  assert.ok(reply.buttons.every((b) => b.title.length <= 20));
-});
-
 await test("tapping a reply button works like a menu choice", async () => {
   const chat = makeChat();
   const [reply] = await chat.tap("delivery", "Check delivery", tuesday10am, "button_reply");
-  assert.match(reply.body, /What's the delivery postcode/);
+  assert.match(reply.body, /^Flower Delivery Service/);
 });
 
-await test("Bouquets and prices lists the products", async () => {
+await test("bouquets and prices aren't on the menu; asking about them, or an old menu's tap, gets the made-to-order reply", async () => {
   const chat = makeChat();
-  const [reply] = await chat.tap("products", "Bouquets and prices", tuesday10am);
-  assert.match(reply.body, /Florist's Choice: £40/);
+  const [menu] = await chat.say("Hello", tuesday10am);
+  assert.ok(!menu.sections[0].rows.some((r) => r.id === "products"));
+  const [asked] = await chat.say("How much are your bouquets?", tuesday10am);
+  assert.match(asked.body, /Every bouquet is made to order/);
+  assert.doesNotMatch(asked.body, /Florist's Choice|£/);
+  const [tapped] = await chat.tap("products", "Bouquets and prices", tuesday10am);
+  assert.match(tapped.body, /Every bouquet is made to order/);
 });
 
 await test("duplicate webhooks are ignored", async () => {
@@ -307,7 +303,7 @@ await test("keywords map to the right choices", () => {
   assert.equal(detectIntent("I need a funeral wreath"), "funeral");
   assert.equal(detectIntent("what's your address"), "hours");
   assert.equal(detectIntent("do you have orange roses"), null);
-  assert.equal(findProductMention("is the florists choice nice?", settings)?.id, "florists-choice");
+  assert.equal(detectIntent("what are your prices?"), "products");
 });
 
 await test("opening hours are grouped neatly", () => {

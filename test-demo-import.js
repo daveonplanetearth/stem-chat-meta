@@ -61,14 +61,14 @@ test("running again changes nothing, keeps later edits, and lists the .env value
   const database = openDatabase(":memory:");
   const { shopId } = run(database);
   const store = database.forShop(shopId);
-  store.saveSettings({ ...store.getSettings(), town: "Crawley" });
+  store.saveSettings({ ...store.getSettings(), collectionAddress: "1 High St, Crawley" });
 
   const again = run(database, { env: { ...env, ACCESS_TOKEN: "a-newer-token" } });
   assert.equal(again.shopId, shopId);
   assert.deepEqual(again.imported, []);
   assert.ok(again.ignored.includes("ACCESS_TOKEN"));
   assert.ok(again.ignored.includes("FLORIST_PHONE"));
-  assert.equal(store.getSettings().town, "Crawley");
+  assert.equal(store.getSettings().collectionAddress, "1 High St, Crawley");
   assert.equal(database.listShops().length, 1);
   const connection = database.activeConnection(shopId);
   assert.equal(decryptToken({ tokenEncrypted: connection.token_encrypted, keyId: connection.key_id }, keys, shopId), "EAAG-demo-token");

@@ -1,5 +1,5 @@
 // Copies a shop's settings between the database and a JSON file, for the settings the Admin
-// Console doesn't edit yet (delivery zones, products, the florist alert phone).
+// Console doesn't edit yet (delivery zones, the florist alert phone).
 // Run: npm run shop-settings -- export [file] [--shop=1]   writes the settings to a file
 //      npm run shop-settings -- import [file] [--shop=1]   replaces the settings with the file's
 // The file defaults to shop-settings.json. Restart the server after importing.

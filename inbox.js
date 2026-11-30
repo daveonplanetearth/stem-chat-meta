@@ -21,7 +21,7 @@ import { formatPhone } from "./florist.js";
 import { features } from "./features.js";
 import { instagramWindow, isInstagramKey } from "./instagram.js";
 import { PRODUCT, adminHeader, esc, page } from "./layout.js";
-import { quietUntil } from "./time.js";
+import { UNTIL_HANDED_BACK } from "./time.js";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -132,8 +132,9 @@ export function conversationDetail(store, waId, { now = new Date() } = {}) {
 }
 
 // Records a message the team sent from the WhatsApp Business app (coexistence "message echoes"),
-// so it appears in the inbox and counts as the team replying: the assistant goes quiet in that chat.
-export function recordAppEcho(store, echo, now = new Date(), settings = {}) {
+// so it appears in the inbox and counts as the team replying: the assistant goes quiet in that chat
+// until it's handed back.
+export function recordAppEcho(store, echo, now = new Date()) {
   const waId = echo.to;
   if (!waId) return false;
   const saved = store.saveMessage({
@@ -149,7 +150,7 @@ export function recordAppEcho(store, echo, now = new Date(), settings = {}) {
   });
   if (saved) {
     store.markAnswered(waId, now);
-    store.setHandover(waId, "team_replied", quietUntil(settings, now));
+    store.setHandover(waId, "team_replied", UNTIL_HANDED_BACK);
   }
   return saved;
 }
@@ -362,10 +363,10 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     body = {};
   }
 
-  // The team takes over: answered, and the assistant stays quiet for the shop's quiet hours.
+  // The team takes over: answered, and the assistant stays quiet until they hand the chat back.
   const teamReplied = () => {
     store.markAnswered(waId, now);
-    store.setHandover(waId, "team_replied", quietUntil(ctx.getSettings(), now));
+    store.setHandover(waId, "team_replied", UNTIL_HANDED_BACK);
   };
 
   switch (action) {
