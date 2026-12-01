@@ -394,17 +394,22 @@ await test("reviewer links: one secret link signs several reviewers in to the te
   assert.equal(auth.useReviewLink(again.link.split("/").at(-1), "1.1.1.1").user.id, first.user.id);
 });
 
-await test("reviewer sessions last 12 hours at most, never past the link, and end when it's revoked or expires", async () => {
+await test("reviewer sessions last until the link expires, and end when it's revoked or expires", async () => {
   const { auth, database, clock } = setup();
   const shopId = database.createShop({ name: "Test Florist", status: "live" });
+  const first = auth.createReviewLink({ shopId, days: 3 });
+  const s0 = auth.useReviewLink(first.link.split("/").at(-1), "1.1.1.1");
+  assert.equal(s0.expiresAt.getTime(), new Date(first.expiresAt).getTime(), "ends with the link");
+  clock.advance(13 * 60 * MINUTE);
+  assert.ok(auth.readSession(s0.sessionId), "still signed in after 13 hours");
+  assert.equal(auth.readSession(s0.sessionId).refreshed, undefined, "never moves forward");
+  clock.advance(2 * 24 * 60 * MINUTE);
+  assert.ok(auth.readSession(s0.sessionId), "still signed in on day 3");
+  clock.advance(12 * 60 * MINUTE);
+  assert.equal(auth.readSession(s0.sessionId), null, "over when the link expires");
+
   const long = auth.createReviewLink({ shopId, days: 14 });
   const token = long.link.split("/").at(-1);
-  const s1 = auth.useReviewLink(token, "1.1.1.1");
-  clock.advance(11 * 60 * MINUTE);
-  assert.ok(auth.readSession(s1.sessionId));
-  assert.equal(auth.readSession(s1.sessionId).refreshed, undefined, "never moves forward");
-  clock.advance(2 * 60 * MINUTE);
-  assert.equal(auth.readSession(s1.sessionId), null, "over after 12 hours");
 
   const s2 = auth.useReviewLink(token, "1.1.1.1");
   const s3 = auth.useReviewLink(token, "2.2.2.2");

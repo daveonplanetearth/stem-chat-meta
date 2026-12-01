@@ -15,11 +15,10 @@ export const LINK_MINUTES = 15;
 export const INVITE_DAYS = 7;
 export const OWNER_SESSION_DAYS = 30;
 export const ADMIN_SESSION_HOURS = 12;
-// Reviewer links (for Meta's App Review): how long one works by default and at most, and how long
-// each session it starts lasts. Reviewer users have an address that can't receive email.
+// Reviewer links (for Meta's App Review): how long one works by default and at most. A session it
+// starts lasts until the link expires. Reviewer users have an address that can't receive email.
 export const REVIEW_LINK_DAYS = 14;
 export const REVIEW_LINK_MAX_DAYS = 90;
-export const REVIEW_SESSION_HOURS = 12;
 export const REVIEWER_DOMAIN = "reviewers.invalid";
 export const isReviewer = (user) => Boolean(user?.email?.endsWith(`@${REVIEWER_DOMAIN}`));
 
@@ -358,7 +357,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
   // Meta's reviewers have no email address to sign in with, so the super-admin gives them a secret link
   // to one test shop. It signs in as the shop's reviewer user, a member of staff: they see the shop but
   // can't connect or disconnect its accounts. Only a hash of the link is kept; it works for several
-  // reviewers until it expires or is revoked, and each session lasts at most 12 hours.
+  // reviewers until it expires or is revoked, and each session lasts until the link expires.
 
   const reviewLinkWorks = (link) =>
     Boolean(link && !link.revoked_at && link.expires_at > now().toISOString() && reviewerMayUse(database.getUser(link.user_id)));
@@ -406,7 +405,7 @@ export function createAuth({ database, sendEmail, keys, publicUrl, superAdminEma
     const link = database.findReviewLink(hashSecret(token));
     if (!database.useReviewLink(link.id, now())) return null;
     const user = database.getUser(link.user_id);
-    const until = new Date(Math.min(later(REVIEW_SESSION_HOURS * HOUR).getTime(), new Date(link.expires_at).getTime()));
+    const until = new Date(link.expires_at);
     database.audit({ userId: user.id, shopId: user.shop_id, action: "review_link_used", detail: `link ${link.id}`, at: now() });
     return { ...startSession(user, { reviewLinkId: link.id, until }), user };
   }
