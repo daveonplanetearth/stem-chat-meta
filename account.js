@@ -108,12 +108,18 @@ export function renderSignIn({ error = null, email = "" } = {}) {
   );
 }
 
-export function renderCheckEmail(email) {
+// again: the person pressed "send another", so say a new link went.
+export function renderCheckEmail(email, { again = false } = {}) {
   return card(
     "check your email",
     `<h1 style="font-size:24px">Check your email</h1>
+    ${again ? notice("We've sent another link. Use the newest one.", "ok") : ""}
     <p>If <strong>${esc(email)}</strong> has a ${PRODUCT} account, a sign-in link is on its way. It works once, for 15 minutes.</p>
-    <p class="muted">Open it on this phone or computer, in your usual browser. Nothing there? Check your spam folder, or <a href="/login">send another</a>.</p>`
+    <form method="post" action="/login" class="muted">
+      <input type="hidden" name="email" value="${esc(email)}">
+      <input type="hidden" name="again" value="1">
+      Open it on this phone or computer, in your usual browser. Nothing there? Check your spam folder, <button type="submit" class="link">send another</button> or <a href="/login">use a different address</a>.
+    </form>`
   );
 }
 
@@ -347,13 +353,14 @@ export async function handleAccount({ req, res, url, readBody, ctx }) {
   // Ask for a sign-in link.
   if (p === "/login") {
     if (req.method === "POST") {
-      const email = String((await form()).get("email") ?? "").trim();
+      const data = await form();
+      const email = String(data.get("email") ?? "").trim();
       const result = await auth.requestSignIn(email, ctx.clientIp(req));
       if (!result.ok) {
         const error = result.reason === "too_many" ? "Too many sign-in links asked for. Please wait a while and try again." : "Enter a valid email address.";
         sendHtml(res, result.reason === "too_many" ? 429 : 400, renderSignIn({ error, email }));
       } else {
-        sendHtml(res, 200, renderCheckEmail(email));
+        sendHtml(res, 200, renderCheckEmail(email, { again: data.get("again") === "1" }));
       }
       return true;
     }

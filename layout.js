@@ -88,6 +88,8 @@ export const STYLE = `
   button.secondary, .button.secondary { background:transparent; color:var(--ink); border:1px solid var(--line); }
   button.secondary:hover, .button.secondary:hover { background:var(--bg); border-color:var(--rose-soft); }
   button:disabled { opacity:0.5; cursor:not-allowed; }
+  button.link { background:none; border:0; padding:0; min-height:0; font-weight:inherit; color:var(--accent); text-decoration:underline; text-underline-offset:3px; display:inline; border-radius:0; }
+  button.link:hover { background:none; }
   input[type=file] { font:inherit; color:var(--muted); max-width:100%; }
   input[type=file]::file-selector-button { font:inherit; font-weight:700; border:0; border-radius:999px; padding:10px 20px; margin-right:12px; cursor:pointer; background:var(--accent); color:var(--accent-ink); min-height:44px; transition:background .15s; }
   input[type=file]::file-selector-button:hover { background:var(--accent-hover); }
@@ -103,7 +105,7 @@ export const STYLE = `
   th { color:var(--muted); font-weight:700; font-size:12px; letter-spacing:0.08em; text-transform:uppercase; }
   tbody tr:last-child td { border-bottom:0; }
   label { display:block; font-weight:700; font-size:14px; margin:14px 0 4px; }
-  input[type=text], input[type=url], input[type=password], select, input[type=time], textarea { font:inherit; width:100%; padding:9px 12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); min-height:44px; }
+  input[type=text], input[type=url], input[type=password], input[type=number], select, input[type=time], textarea { font:inherit; width:100%; padding:9px 12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); min-height:44px; }
   input:focus, select:focus, textarea:focus { border-color:var(--rose-soft); }
   input[type=checkbox] { accent-color:var(--accent); width:18px; height:18px; }
   .hours { display:grid; grid-template-columns:110px 1fr 1fr auto; gap:8px; align-items:center; }

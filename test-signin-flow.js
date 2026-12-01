@@ -47,8 +47,14 @@ try {
   // David signs in.
   let r = await go("POST", "/login", { form: { email: "David@Example.com" } });
   check("sign-in request shows 'check your email'", r.status === 200 && r.body.includes("Check your email"), r.status);
-  const t1 = lastLink("/login/verify");
+  let t1 = lastLink("/login/verify");
   check("link printed to the log in development", Boolean(t1));
+  r = await go("POST", "/login", { form: { email: "David@Example.com", again: "1" } });
+  const tAgain = lastLink("/login/verify");
+  check("'send another' sends a new link and says so", r.status === 200 && r.body.includes("sent another link") && Boolean(tAgain) && tAgain !== t1, r.status);
+  r = await go("GET", `/login/verify?token=${t1}`);
+  check("the new link replaces the old one", r.status === 410, r.status);
+  t1 = tAgain;
   r = await go("GET", `/login/verify?token=${t1}`);
   const r2 = await go("GET", `/login/verify?token=${t1}`);
   check("opening the link twice doesn't use it", r.status === 200 && r2.status === 200 && r.body.includes("Sign in"), `${r.status}/${r2.status}`);
