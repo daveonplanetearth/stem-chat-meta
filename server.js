@@ -69,7 +69,7 @@ const {
   // Unified Login is newer than the version WhatsApp is pinned to, so Instagram has its own.
   INSTAGRAM_GRAPH_VERSION = "v27.0",
   // Until Meta's Instagram message webhooks are proven, new messages are also fetched this often (0: off).
-  INSTAGRAM_POLL_SECONDS = "10",
+  INSTAGRAM_POLL_SECONDS = "20",
   // Comments on posts with a keyword are checked this often, alongside the comments webhook (0: off).
   COMMENT_POLL_SECONDS = "30",
   // "false" hides WhatsApp in Stem Chat's pages, so it looks Instagram-only (features.js).

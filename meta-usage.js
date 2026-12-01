@@ -22,6 +22,9 @@ export const THROTTLE_CODES = new Set([4, 17, 32, 613, 80002, 80006]);
 export const DEFAULT_PAUSE = 15 * MINUTE;
 // Usage figures older than this are out of date (Meta's window is an hour).
 const USAGE_FRESH = HOUR;
+// Paused only because of a high reading: Stem Chat learns Meta's usage from its own calls, so with
+// every check stopped the reading would never come down. One check this often refreshes it.
+export const PROBE_EVERY = 5 * MINUTE;
 
 const percentOf = (u) => Math.max(0, ...["call_count", "total_time", "total_cputime"].map((k) => Number(u?.[k]) || 0));
 
@@ -56,6 +59,7 @@ export function createUsageMonitor({ now = () => Date.now(), onHigh = () => {} }
   let pauseReason = null;
   const businesses = new Map(); // id → { percent, at, pausedUntil }
   let lastAlert = 0;
+  let lastProbe = 0;
 
   function pauseApp(ms, reason) {
     pausedUntil = Math.max(pausedUntil, now() + ms);
@@ -114,6 +118,20 @@ export function createUsageMonitor({ now = () => Date.now(), onHigh = () => {} }
   // How much longer to wait between checks: 1, 3, or Infinity (don't check).
   const factor = (accountId = null) => ({ ok: 1, slow: 3, paused: Infinity })[level(accountId)];
 
+  // Whether one check may go ahead to refresh a high reading (the app's, or this account's): only when
+  // paused by the reading itself, never while Meta has said to wait, and at most every PROBE_EVERY.
+  // Call probing() when making it.
+  function probeDue(accountId = null) {
+    const t = now();
+    if (level(accountId) !== "paused" || t < pausedUntil) return false;
+    const b = accountId ? businesses.get(String(accountId)) : null;
+    if (b && t < b.pausedUntil) return false;
+    return t - Math.max(app.at, b?.at ?? 0, lastProbe) >= PROBE_EVERY;
+  }
+  const probing = () => {
+    lastProbe = now();
+  };
+
   function snapshot() {
     const t = now();
     return {
@@ -125,7 +143,7 @@ export function createUsageMonitor({ now = () => Date.now(), onHigh = () => {} }
     };
   }
 
-  return { record, throttled, level, factor, snapshot };
+  return { record, throttled, level, factor, probeDue, probing, snapshot };
 }
 
 // --- How often to check ---

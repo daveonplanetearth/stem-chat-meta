@@ -754,11 +754,20 @@ await test("checking DMs within Meta's limits: every minute when quiet, fast whi
     await tick(60);
     assert.ok(listings() - missed >= 5, "checked every 10 seconds again");
 
-    // Meta's usage at 85%: no checks at all.
+    // Meta's usage at 85%: no checks, except one every 5 minutes to see if it has fallen.
     usage.record(new Headers({ "x-app-usage": JSON.stringify({ call_count: 85 }) }));
     const paused = listings();
-    await tick(600);
-    assert.equal(listings(), paused);
+    await tick(290);
+    assert.equal(listings(), paused, "none for 5 minutes");
+    await tick(20);
+    assert.equal(listings(), paused + 1, "then one");
+    await tick(280);
+    assert.equal(listings(), paused + 1, "not another for 5 minutes");
+    // Its reply says usage has fallen: checking resumes at once.
+    usage.record(new Headers({ "x-app-usage": JSON.stringify({ call_count: 30 }) }));
+    const resumed = listings();
+    await tick(60);
+    assert.ok(listings() - resumed >= 1, "checking again");
   } finally {
     [console.log, console.warn] = quiet;
   }

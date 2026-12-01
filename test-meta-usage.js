@@ -8,6 +8,7 @@ import {
   DEFAULT_PAUSE,
   DM_IDLE,
   DM_SAFETY_NET,
+  PROBE_EVERY,
   commentPollEvery,
   createUsageMonitor,
   dmPollEvery,
@@ -90,6 +91,50 @@ test("throttling errors: the app's own limit stops every check; an account's lim
   assert.equal(usage.throttled({ ok: false, code: 100, error: "Invalid" }, "acct2"), false, "not a throttling error");
   usage.record(new Headers(), { ok: false, code: 2, error: "busy" });
   assert.equal(usage.level(), "ok", "a busy error doesn't pause");
+});
+
+test("paused by a high reading: one check every 5 minutes may refresh it; never while Meta has said to wait", () => {
+  let t = NOW;
+  const usage = createUsageMonitor({ now: () => t });
+  usage.record(headers({ call_count: 82 }));
+  assert.equal(usage.level(), "paused");
+  assert.equal(usage.probeDue(), false, "not straight after the reading");
+  t += PROBE_EVERY - 1000;
+  assert.equal(usage.probeDue(), false);
+  t += 1000;
+  assert.equal(usage.probeDue(), true, "5 minutes on");
+  usage.probing();
+  assert.equal(usage.probeDue(), false, "one at a time");
+
+  // The check's reply says usage is still high: wait another 5 minutes.
+  usage.record(headers({ call_count: 85 }));
+  t += PROBE_EVERY - 1000;
+  assert.equal(usage.probeDue(), false);
+  t += 1000;
+  assert.equal(usage.probeDue(), true);
+  usage.probing();
+  // A check whose reply has no usage header still counts: not again for 5 minutes.
+  t += 60 * 1000;
+  assert.equal(usage.probeDue(), false);
+  // Usage has fallen: checking resumes, and there's nothing to probe.
+  usage.record(headers({ call_count: 40 }));
+  assert.deepEqual([usage.level(), usage.probeDue()], ["ok", false]);
+
+  // An account paused by its own high reading is probed the same way; others aren't.
+  usage.record(headers({ call_count: 5 }, { A: [{ type: "instagram", call_count: 90 }] }));
+  t += PROBE_EVERY;
+  assert.deepEqual([usage.probeDue("A"), usage.probeDue("B")], [true, false]);
+
+  // Meta said to wait (a throttling error, or a regain time): no probe until the wait is over.
+  const waiting = createUsageMonitor({ now: () => t });
+  waiting.record(headers({ call_count: 95 }), { ok: false, code: 4, error: "Application request limit reached (code 4)" });
+  t += PROBE_EVERY;
+  assert.equal(waiting.probeDue(), false, "inside Meta's 15 minutes");
+  t += DEFAULT_PAUSE;
+  assert.equal(waiting.probeDue(), true, "after the wait, a high reading is probed again");
+  usage.record(headers(null, { C: [{ type: "instagram", call_count: 100, estimated_time_to_regain_access: 30 }] }));
+  t += 10 * MINUTE;
+  assert.equal(usage.probeDue("C"), false, "the account's regain time is respected");
 });
 
 test("webhooks count as working if one arrived this week and checking hasn't found anything they missed today", () => {

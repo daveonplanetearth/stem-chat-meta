@@ -8,7 +8,9 @@
 // INSTAGRAM_POLL_SECONDS while one of its chats has been active in the last 15 minutes, otherwise every
 // minute, and only every 5 minutes once Meta's messages webhooks are seen arriving for it. If a check
 // finds a customer's message the webhooks missed, the shop goes back to being checked often for a day.
-// Checks slow down or stop when Meta's usage is high (createUsageMonitor); sending never does.
+// Checks slow down or stop when Meta's usage is high (createUsageMonitor); sending never does. While
+// stopped only by a high reading, one check every 5 minutes refreshes it (probeDue), so checking
+// resumes once Meta's usage falls instead of an hour after the last reading.
 //
 // What a webhook says that this can't: which quick reply was tapped. The tap arrives as its text,
 // which the conversation reads like a typed answer (menu choices and question options still match).
@@ -48,7 +50,7 @@ export const createPollState = () => ({ seen: new Map(), last: new Map(), activi
 // database, keys, client (createInstagramClient), ctx (the webhook's context, for finding shops),
 // now(). state (createPollState): checks each shop only when due; without it, every shop every time.
 // fast: INSTAGRAM_POLL_SECONDS in milliseconds. usage: createUsageMonitor. Returns { checked, handled }.
-export async function pollInstagram({ database, keys, client, ctx, now = () => new Date(), state = null, fast = 10 * 1000, usage = null }) {
+export async function pollInstagram({ database, keys, client, ctx, now = () => new Date(), state = null, fast = 20 * 1000, usage = null }) {
   let checked = 0;
   let handled = 0;
   if (!keys || !client?.conversations) return { checked, handled };
@@ -56,7 +58,9 @@ export async function pollInstagram({ database, keys, client, ctx, now = () => n
   // now: the poll's clock, so a message older than the webhook's ANSWER_WITHIN is saved but not answered.
   const pollCtx = { ...ctx, instagramSeen: undefined, now };
 
+  let probedApp = false;
   for (const c of database.activeInstagrams()) {
+    if (probedApp) break; // one check refreshes the app's usage: the rest wait for it
     if (c.health === "red" || !c.token_encrypted) continue;
     const store = database.forShop(c.shop_id);
     // Only messages after the first poll: past chats aren't answered.
@@ -69,10 +73,18 @@ export async function pollInstagram({ database, keys, client, ctx, now = () => n
     const trusted = webhooksTrusted({ lastWebhookAt: store.getKv(keysFor.seen), missedAt: store.getKv(keysFor.missed), now: now() });
     if (state) {
       const t = now().getTime();
-      if (usage?.level() === "paused") break;
-      const every = dmPollEvery({ fast, lastWebhookAt: store.getKv(keysFor.seen), missedAt: store.getKv(keysFor.missed), lastActivityAt: state.activity.get(c.shop_id), now: t }) * (usage?.factor(c.ig_user_id) ?? 1);
+      const appPaused = usage?.level() === "paused";
+      const probe = Boolean(usage?.probeDue?.(appPaused ? null : c.ig_user_id));
+      if (appPaused && !probe) break;
       if (!state.seen.has(c.shop_id)) state.seen.set(c.shop_id, t);
-      if (!isDue({ id: c.shop_id, last: state.last.get(c.shop_id) ?? null, seen: state.seen.get(c.shop_id), every, now: t })) continue;
+      if (probe) {
+        usage.probing();
+        probedApp = appPaused;
+        console.log(`Instagram: checking shop ${c.shop_id} to see if Meta's usage has fallen`);
+      } else {
+        const every = dmPollEvery({ fast, lastWebhookAt: store.getKv(keysFor.seen), missedAt: store.getKv(keysFor.missed), lastActivityAt: state.activity.get(c.shop_id), now: t }) * (usage?.factor(c.ig_user_id) ?? 1);
+        if (!isDue({ id: c.shop_id, last: state.last.get(c.shop_id) ?? null, seen: state.seen.get(c.shop_id), every, now: t })) continue;
+      }
       state.last.set(c.shop_id, t);
     }
     let token;
