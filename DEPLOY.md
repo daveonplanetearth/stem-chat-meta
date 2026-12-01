@@ -98,7 +98,7 @@ Then check:
 1. `PUBLIC_URL/health` says `{"ok":true,...}`
 2. Sign in at `PUBLIC_URL/login` (as `SUPER_ADMIN_EMAIL`); the email comes through Azure
 3. Comment a keyword on a keyword post: the reply comes within seconds, and `fly logs` shows the webhook
-4. Send a DM: the assistant replies (within about 2 minutes while Instagram messaging webhooks aren't delivered, through polling)
+4. Send a DM: the assistant replies (within about a minute while Instagram messaging webhooks aren't delivered, through polling)
 
 ## Demo data on the host
 

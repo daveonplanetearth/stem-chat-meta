@@ -238,17 +238,28 @@ async function handleInstagramEvent(event, shop, now = new Date()) {
       const saved = store.saveMessage({ id: read.message.id, waId: read.from, direction: "in", type: read.message.type, body: read.body, at: read.at, sender: "customer" });
       store.upsertCustomer(read.from, null, read.at);
       if (stale && saved) console.log(`Not answering an Instagram message from ${who}: sent ${Math.round((now - read.at) / 60000)} minutes ago`);
+      if (saved) await keepPhoto(shop, read);
       return;
     }
 
     const contact = { profile: { name: profile?.name ?? null } };
     const options = { ...shop.options, enabled: shop.isEnabled() };
+    const isNew = !store.hasMessage(read.message.id);
     const outgoing = await handleIncoming({ message: read.message, contact, settings: shop.getSettings(), store, options });
     // A story reply is saved as the conversation read it; the inbox shows it as a story reply.
     if (read.message.type === "text" && read.body !== read.message.text.body) store.updateMessageBody(read.message.id, read.body);
     if (outgoing.length === 0) console.log("No reply needed");
     for (const reply of outgoing) await shop.sendOutgoing(reply, read.from);
+    // After replying, so the photo's download never holds the assistant up.
+    if (isNew) await keepPhoto(shop, read);
   });
+}
+
+// A customer's photo: keep a copy for the inbox (videos and voice notes only show their label).
+async function keepPhoto(shop, read) {
+  if (read.message.type !== "image" || !read.message.image?.url) return;
+  const kept = await shop.instagramKeepPhoto?.(read.message.id, read.message.image.url);
+  if (kept) console.log("Instagram photo kept for the inbox");
 }
 
 async function handleShopEvent(value, shop, field = "messages", ctx = {}) {

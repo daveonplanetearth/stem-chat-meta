@@ -10,6 +10,7 @@ import {
   claimEcho,
   createInstagramClient,
   createInstagramSender,
+  downloadPhoto,
   expectEcho,
   instagramWindow,
   quickReplyTitle,
@@ -64,6 +65,7 @@ function fakeClient(overrides = {}) {
     conversations: answer("conversations", () => ok({ data: [] })),
     conversationMessages: answer("conversationMessages", () => ok({ messages: { data: [] } })),
     send: answer("send", () => ok({ recipient_id: IGSID, message_id: `m_out_${++sent}` })),
+    photo: answer("photo", () => null),
   };
 }
 
@@ -487,6 +489,103 @@ await test("the inbox shows Instagram customers by handle with a 7-day window; r
   assert.equal((await call(`/admin/api/conversations/${CUSTOMER}/follow-up`, {})).json.error, "not_on_instagram");
 });
 
+await test("a customer's photo is kept for the inbox, only shown to its own shop, and deleted with its message; videos and voice notes aren't downloaded", async () => {
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const client = fakeClient({ photo: async () => ({ bytes: JPEG, mimeType: "image/jpeg" }) });
+  const { ctx, store, database } = shopWithInstagram({ client });
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await handleEvent(delivery(fromCustomer({ mid: "m_photo", attachments: [{ type: "image", payload: { url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1" } }] })), ctx);
+    await handleEvent(delivery(fromCustomer({ mid: "m_video", attachments: [{ type: "video", payload: { url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=2" } }] })), ctx);
+    await handleEvent(delivery(fromCustomer({ mid: "m_voice", attachments: [{ type: "audio", payload: { url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=3" } }] })), ctx);
+    // Meta sends the same webhook again: not downloaded twice.
+    await handleEvent(delivery(fromCustomer({ mid: "m_photo", attachments: [{ type: "image", payload: { url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1" } }] })), ctx);
+  } finally {
+    console.log = quiet;
+  }
+  assert.deepEqual(client.calls.filter((c) => c[0] === "photo").map((c) => c[1]), ["https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"], "only the photo, once");
+  const byId = Object.fromEntries(store.conversationMessages(CUSTOMER, 20).map((m) => [m.id, m]));
+  assert.match(byId.m_photo.media_id, /^igphoto-[0-9a-f]{32}$/);
+  assert.deepEqual([byId.m_video.type, byId.m_video.media_id, byId.m_voice.type, byId.m_voice.media_id], ["video", null, "audio", null]);
+
+  // The inbox shows it from Stem Chat's copy, without asking Meta.
+  const get = async (path, shopStore = store) => {
+    const res = { status: null, headers: {}, body: null, writeHead(s, h) { this.status = s; this.headers = h; }, end(b) { this.body = b; } };
+    const fetchMedia = async () => { throw new Error("not asked of Meta"); };
+    await handleInbox({ req: { method: "GET", headers: {} }, res, url: new URL(`http://x${path}`), readBody: async () => Buffer.alloc(0), ctx: { store: shopStore, getSettings: () => settings, fetchMedia } });
+    return res;
+  };
+  const shown = await get(`/admin/media/${byId.m_photo.media_id}`);
+  assert.deepEqual([shown.status, shown.headers["Content-Type"], Buffer.compare(shown.body, JPEG)], [200, "image/jpeg", 0]);
+  const otherShop = database.forShop(database.createShop({ name: "Another Florist" }));
+  assert.equal((await get(`/admin/media/${byId.m_photo.media_id}`, otherShop)).status, 404, "not another shop's");
+
+  // Deleted with its message: by age, or with the conversation.
+  store.deleteCustomer(CUSTOMER);
+  assert.equal(store.photo(byId.m_photo.media_id), null);
+  assert.equal((await get(`/admin/media/${byId.m_photo.media_id}`)).status, 404);
+  store.saveMessage({ id: "m_old", waId: CUSTOMER, direction: "in", type: "image", body: null, at: new Date("2026-01-01T09:00:00Z") });
+  assert.equal(store.savePhoto("m_old", { bytes: JPEG, mimeType: "image/jpeg" }), true);
+  const oldId = store.conversationMessages(CUSTOMER, 5)[0].media_id;
+  assert.ok(store.photo(oldId));
+  store.deleteMessagesOlderThan(30);
+  assert.equal(store.photo(oldId), null, "gone with the old message");
+});
+
+await test("a photo that can't be kept (download failed) shows as a 📷 Photo label, with no broken picture", async () => {
+  const { ctx, store, client } = shopWithInstagram();
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    await handleEvent(delivery(fromCustomer({ mid: "m_photo_fail", attachments: [{ type: "image", payload: { url: "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=9" } }] })), ctx);
+  } finally {
+    console.log = quiet;
+  }
+  assert.equal(client.calls.filter((c) => c[0] === "photo").length, 1);
+  const m = store.conversationMessages(CUSTOMER, 5).find((x) => x.id === "m_photo_fail");
+  assert.deepEqual([m.type, m.media_id], ["image", null]);
+});
+
+await test("downloading a photo: only from Meta's servers, only images, at most 5 MB", async () => {
+  const requests = [];
+  const answer = ({ status = 200, type = "image/jpeg", length = null, bytes = Buffer.from([1, 2, 3]), url = "" } = {}) => async (u) => {
+    requests.push(u);
+    return {
+      ok: status < 400,
+      status,
+      url: url || u,
+      headers: new Headers({ "content-type": type, ...(length ? { "content-length": String(length) } : {}) }),
+      body: { cancel: async () => {} },
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length),
+    };
+  };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const good = await downloadPhoto("https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1", { fetch: answer() });
+    assert.deepEqual([good.mimeType, [...good.bytes]], ["image/jpeg", [1, 2, 3]]);
+    assert.ok(await downloadPhoto("https://scontent-lhr8-1.cdninstagram.com/v/p.jpg", { fetch: answer({ type: "image/png" }) }));
+
+    const before = requests.length;
+    assert.equal(await downloadPhoto("https://example.com/p.jpg", { fetch: answer() }), null, "not Meta's");
+    assert.equal(await downloadPhoto("http://lookaside.fbsbx.com/p.jpg", { fetch: answer() }), null, "not https");
+    assert.equal(await downloadPhoto("https://fbsbx.com.example.com/p.jpg", { fetch: answer() }), null, "a look-alike host");
+    assert.equal(requests.length, before, "none of those are fetched");
+
+    const url = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1";
+    assert.equal(await downloadPhoto(url, { fetch: answer({ type: "text/html" }) }), null, "not an image");
+    assert.equal(await downloadPhoto(url, { fetch: answer({ type: "image/svg+xml" }) }), null, "not a photo type");
+    assert.equal(await downloadPhoto(url, { fetch: answer({ status: 403 }) }), null, "link expired");
+    assert.equal(await downloadPhoto(url, { fetch: answer({ length: 6 * 1024 * 1024 }) }), null, "says it's too big");
+    assert.equal(await downloadPhoto(url, { fetch: answer({ bytes: Buffer.alloc(5 * 1024 * 1024 + 1) }) }), null, "is too big");
+    assert.equal(await downloadPhoto(url, { fetch: answer({ url: "https://example.com/elsewhere.jpg" }) }), null, "redirected off Meta's servers");
+    assert.equal(await downloadPhoto(url, { fetch: async () => { throw new Error("ECONNRESET"); } }), null, "unreachable");
+  } finally {
+    console.warn = warn;
+  }
+});
+
 await test("the Instagram client builds Meta's Unified Login requests on graph.facebook.com with the Meta app", async () => {
   const requests = [];
   const fetch = async (url, init = {}) => {
@@ -609,7 +708,7 @@ await test("the fallback fetches new messages and handles them like webhooks: an
   assert.equal(database.activeInstagram(shopId).last_webhook_at, null, "fetching isn't counted as a webhook");
 });
 
-await test("checking DMs within Meta's limits: every 2 minutes when quiet, fast while a chat is active, every 5 with working webhooks, fast again if they miss one, never while paused", async () => {
+await test("checking DMs within Meta's limits: every minute when quiet, fast while a chat is active, every 5 with working webhooks, fast again if they miss one, never while paused", async () => {
   const messages = [];
   const client = fakeClient({
     conversations: () => ok({ data: [{ id: "conv-1", updated_time: messages.at(-1)?.created_time ?? "2026-11-24T09:00:00+0000" }] }),
@@ -632,7 +731,7 @@ await test("checking DMs within Meta's limits: every 2 minutes when quiet, fast 
   try {
     await pollInstagram({ database, keys, client, ctx, now: () => new Date(t), state, usage }); // notes where to start
     await tick(600);
-    assert.ok(listings() >= 4 && listings() <= 5, `quiet: about every 2 minutes (${listings()} in 10 minutes)`);
+    assert.ok(listings() >= 9 && listings() <= 10, `quiet: about every minute (${listings()} in 10 minutes)`);
 
     const before = listings();
     messages.push({ id: "m_1", created_time: new Date(t).toISOString().replace(/\.\d+Z$/, "+0000"), from: { id: IGSID }, to: { data: [{ id: IG_ACCOUNT }] }, message: "Do you do weddings?" });

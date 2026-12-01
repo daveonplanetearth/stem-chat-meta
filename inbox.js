@@ -13,7 +13,7 @@
 //   POST /admin/api/conversations/<number>/hand-back     turns the assistant back on
 //   POST /admin/api/conversations/<number>/done          marks it answered
 //   POST /admin/api/conversations/<number>/delete        deletes everything stored about the customer
-//   GET  /admin/media/<media id>                         shows a WhatsApp photo
+//   GET  /admin/media/<media id>                         shows a customer's photo (WhatsApp's, or a kept Instagram one)
 
 import fs from "node:fs";
 import { TYPE_LABELS, describeEnquiry, enquiryLabel } from "./flows.js";
@@ -323,16 +323,17 @@ export async function handleInbox({ req, res, url, readBody, ctx }) {
     return true;
   }
 
-  // Photos sent or received on WhatsApp, fetched from Meta when shown.
+  // Customers' photos: WhatsApp's are fetched from Meta when shown; Instagram's are kept (store.photo).
   const mediaMatch = p.match(/^\/admin\/media\/([\w.-]{1,100})$/);
   if (req.method === "GET" && mediaMatch) {
-    const media = await ctx.fetchMedia(mediaMatch[1]).catch(() => null);
+    // A kept Instagram photo is looked up in this shop's own messages only.
+    const media = store.photo(mediaMatch[1]) ?? (mediaMatch[1].startsWith("igphoto-") ? null : await ctx.fetchMedia(mediaMatch[1]).catch(() => null));
     if (!media) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end("Photo not available");
       return true;
     }
-    res.writeHead(200, { "Content-Type": media.mimeType, "Cache-Control": "private, max-age=3600" });
+    res.writeHead(200, { "Content-Type": media.mimeType, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
     res.end(media.bytes);
     return true;
   }

@@ -657,6 +657,18 @@ export const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 21,
+    name: "Customers' Instagram photos",
+    // Instagram's link to a customer's photo stops working after a while, so the inbox keeps a copy
+    // in the message's own row (messages.photo, with its type): deleting the message, by age, by
+    // "Delete conversation" or for Meta's data deletion, deletes the photo with it. media_id then
+    // holds "igphoto-…", the name the inbox asks for it by.
+    up(db) {
+      addColumns(db, "messages", { photo: "BLOB", photo_type: "TEXT" });
+      db.exec(`CREATE INDEX IF NOT EXISTS messages_by_media ON messages (shop_id, media_id) WHERE media_id IS NOT NULL`);
+    },
+  },
 ];
 
 // The demo's tables as rebuilt by migration 2: the same columns, plus shop_id, with keys per shop.

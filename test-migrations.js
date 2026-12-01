@@ -285,6 +285,16 @@ try {
     assert.deepEqual({ ...db.prepare(`SELECT collection_address a, extra FROM shop_settings`).get() }, { a: "1 West St", extra: JSON.stringify({ greeting: "Hi" }) });
   });
 
+  test("migration 21: messages can hold a kept photo, and existing messages are untouched", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db, { migrations: MIGRATIONS.filter((m) => m.version <= 20) });
+    db.prepare(`INSERT INTO shops (name, created_at) VALUES ('Shop', ?)`).run("2026-12-01T09:00:00.000Z");
+    db.prepare(`INSERT INTO messages (shop_id, id, wa_id, direction, type, body, created_at) VALUES (1, 'm1', 'ig-1', 'in', 'image', NULL, ?)`).run("2026-12-01T09:00:00.000Z");
+    migrate(db);
+    assert.ok(columns(db, "messages").includes("photo") && columns(db, "messages").includes("photo_type"));
+    assert.deepEqual({ ...db.prepare(`SELECT type, media_id, photo FROM messages`).get() }, { type: "image", media_id: null, photo: null });
+  });
+
   test("the store opens through migrations", () => {
     const file = path.join(folder, "store.db");
     const database = quiet(() => openDatabase(file));

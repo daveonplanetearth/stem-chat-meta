@@ -12,6 +12,8 @@
   const TZ = "Europe/London";
   const POLL_MS = 5000;
   const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+  // What a message without text or a photo to show is: videos and voice notes aren't kept, just labelled.
+  const MEDIA_LABELS = { image: "📷 Photo", video: "🎬 Video", audio: "🎤 Voice note", document: "📄 Document", location: "📍 Location" };
 
   let selected = waIdFromPath();
   let filter = "all";
@@ -279,7 +281,7 @@
         lastDay = day;
       }
       const side = m.sender === "team" || m.sender === "florist" ? "team" : m.direction === "in" ? "customer" : "assistant";
-      const text = m.body || (m.mediaId ? "" : "[" + m.type + "]");
+      const text = m.body || (m.mediaId ? "" : MEDIA_LABELS[m.type] || "[" + m.type + "]");
       messagesEl.append(
         el(
           "div",

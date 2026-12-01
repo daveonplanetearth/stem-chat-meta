@@ -5,6 +5,7 @@
 // of the app uses, where every query is limited to that one shop.
 // Swap for Postgres later without changing the rest of the code: keep the same function names.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -140,6 +141,8 @@ export function openDatabase(dbPath = "data/florist.db") {
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
     `),
     deleteOldMessages: db.prepare(`DELETE FROM messages WHERE shop_id = ? AND created_at < ?`),
+    savePhoto: db.prepare(`UPDATE messages SET media_id = ?, photo = ?, photo_type = ? WHERE shop_id = ? AND id = ?`),
+    getPhoto: db.prepare(`SELECT photo, photo_type FROM messages WHERE shop_id = ? AND media_id = ? AND photo IS NOT NULL`),
 
     createEnquiry: db.prepare(
       `INSERT INTO enquiries (shop_id, wa_id, type, details, created_at, arrived_while_open) VALUES (?, ?, ?, ?, ?, ?)`
@@ -434,6 +437,20 @@ export function openDatabase(dbPath = "data/florist.db") {
           shopId, id, waId, direction, type, body ?? null, at.toISOString(), who, mediaId, origin
         );
         return Number(result.changes) > 0;
+      },
+
+      // A copy of a customer's Instagram photo, kept with its message (instagram.js keepPhoto).
+      // Returns false if there's no such message.
+      savePhoto(messageId, { bytes, mimeType }) {
+        const mediaId = `igphoto-${crypto.createHash("sha256").update(`${shopId}:${messageId}`).digest("hex").slice(0, 32)}`;
+        return Number(statements.savePhoto.run(mediaId, bytes, mimeType, shopId, messageId).changes) > 0;
+      },
+
+      // A kept photo by the name the inbox shows it by: { bytes, mimeType }, or null.
+      photo(mediaId) {
+        if (!String(mediaId).startsWith("igphoto-")) return null;
+        const row = statements.getPhoto.get(shopId, String(mediaId));
+        return row ? { bytes: Buffer.from(row.photo), mimeType: row.photo_type } : null;
       },
 
       // --- Inbox ---

@@ -6,7 +6,7 @@
 //
 // How often each shop is checked (meta-usage.js, with a state from createPollState): every
 // INSTAGRAM_POLL_SECONDS while one of its chats has been active in the last 15 minutes, otherwise every
-// 2 minutes, and only every 5 minutes once Meta's messages webhooks are seen arriving for it. If a check
+// minute, and only every 5 minutes once Meta's messages webhooks are seen arriving for it. If a check
 // finds a customer's message the webhooks missed, the shop goes back to being checked often for a day.
 // Checks slow down or stop when Meta's usage is high (createUsageMonitor); sending never does.
 //

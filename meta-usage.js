@@ -140,7 +140,7 @@ export const DM_SAFETY_NET = 5 * MINUTE;
 export const COMMENT_SAFETY_NET = 10 * MINUTE;
 // Without webhooks: fast while a chat is active, otherwise this often.
 export const DM_ACTIVE_FOR = 15 * MINUTE;
-export const DM_IDLE = 2 * MINUTE;
+export const DM_IDLE = MINUTE; // 2 minutes until 1 Dec 2026: quiet shops' first replies felt slow
 // Comments: fast for 2 days after publishing (or adding the keyword), then less and less often.
 export const COMMENTS_FAST_FOR = 2 * DAY;
 export const COMMENTS_WEEK = 5 * MINUTE;

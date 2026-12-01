@@ -39,7 +39,7 @@ export function createInstagramLoginClient({ appId, appSecret, graphVersion = "v
   return {
     login: "instagram",
     configured: Boolean(appId && appSecret),
-    ...instagramCalls(graph),
+    ...instagramCalls(graph, { fetch }),
 
     // Instagram's own login page. enable_fb_login=0: Instagram only; force_reauth: always ask, so the
     // owner can choose which Instagram account to connect.

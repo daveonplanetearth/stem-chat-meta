@@ -70,12 +70,56 @@ export async function subscribeFields(to) {
   return messagesOnly.ok ? { ...messagesOnly, withoutComments: true } : messagesOnly;
 }
 
+// --- A customer's photo ---
+// Instagram gives a photo as a link to Meta's servers that stops working after a while, so the inbox
+// keeps its own copy (store.savePhoto). Only Meta's image servers, only images, at most 5 MB.
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const PHOTO_HOSTS = /(^|\.)(fbsbx\.com|fbcdn\.net|cdninstagram\.com)$/;
+export const isPhotoUrl = (url) => {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && PHOTO_HOSTS.test(u.hostname);
+  } catch {
+    return false;
+  }
+};
+
+// Returns { bytes, mimeType }, or null if it isn't a photo Stem Chat will keep (with a reason logged).
+export async function downloadPhoto(url, { fetch = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  if (!isPhotoUrl(url)) {
+    console.warn("Instagram photo not kept: its link isn't on Meta's servers");
+    return null;
+  }
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const mimeType = String(response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    const declared = Number(response.headers.get("content-length") ?? 0);
+    if (!response.ok || !PHOTO_TYPES.has(mimeType) || declared > MAX_PHOTO_BYTES || !isPhotoUrl(response.url || url)) {
+      await response.body?.cancel?.().catch(() => {});
+      console.warn(`Instagram photo not kept: HTTP ${response.status}, ${mimeType || "no type"}, ${declared || "unknown"} bytes`);
+      return null;
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) {
+      console.warn(`Instagram photo not kept: ${bytes.length} bytes`);
+      return null;
+    }
+    return { bytes, mimeType };
+  } catch (err) {
+    console.warn(`Instagram photo not kept: ${err.name === "TimeoutError" ? "timed out" : err.message}`);
+    return null;
+  }
+}
+
 // The calls that are the same with either login: graph(path, token, init) is graph.facebook.com
 // (Unified Login, here) or graph.instagram.com (Instagram Login, instagram-login.js).
-export function instagramCalls(graph) {
+export function instagramCalls(graph, { fetch = globalThis.fetch } = {}) {
   const post = (path, token, body) =>
     graph(path, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return {
+    // A customer's photo from its link (not a Graph API call, so no token).
+    photo: (url) => downloadPhoto(url, { fetch }),
     // An Instagram account's name and picture.
     account: (igId, token) => graph(`/${encodeURIComponent(igId)}?fields=username,name,profile_picture_url`, token),
 
@@ -142,7 +186,7 @@ export function createInstagramClient({ appId, appSecret, configId, graphVersion
   return {
     login: "unified",
     configured: Boolean(appId && appSecret && configId),
-    ...instagramCalls(graph),
+    ...instagramCalls(graph, { fetch }),
 
     // Where the Connect Instagram button sends the owner: Meta's login, where they log in with
     // Instagram or Facebook, choose their business portfolio and Instagram account, and approve.
@@ -437,6 +481,13 @@ export function createInstagramSender({ store, igUserId, accessToken, client, no
     return { ok: true, id: firstId };
   }
 
+  // Keeps a copy of a customer's photo for the inbox. Returns true if it was kept.
+  async function keepPhoto(messageId, url) {
+    if (!client?.photo || !url) return false;
+    const photo = await client.photo(url).catch(() => null);
+    return photo ? store.savePhoto(messageId, photo) : false;
+  }
+
   // The customer's name and Instagram handle, or {} if Instagram won't say.
   async function profile(to) {
     if (!igUserId || !accessToken || !client) return {};
@@ -444,5 +495,5 @@ export function createInstagramSender({ store, igUserId, accessToken, client, no
     return reply.ok ? { name: reply.data.name ?? null, username: reply.data.username ?? null } : {};
   }
 
-  return { sendOutgoing, profile };
+  return { sendOutgoing, profile, keepPhoto };
 }

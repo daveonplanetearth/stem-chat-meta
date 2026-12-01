@@ -100,7 +100,7 @@ test("webhooks count as working if one arrived this week and checking hasn't fou
   assert.equal(webhooksTrusted({ lastWebhookAt: ago(MINUTE), missedAt: ago(25 * HOUR), now: NOW }), true);
 });
 
-test("DMs: fast while a chat is active, every 2 minutes when quiet, every 5 minutes with working webhooks", () => {
+test("DMs: fast while a chat is active, every minute when quiet, every 5 minutes with working webhooks", () => {
   assert.equal(dmPollEvery({ fast: FAST, lastActivityAt: ago(5 * MINUTE), now: NOW }), FAST);
   assert.equal(dmPollEvery({ fast: FAST, lastActivityAt: ago(20 * MINUTE), now: NOW }), DM_IDLE);
   assert.equal(dmPollEvery({ fast: FAST, lastActivityAt: null, now: NOW }), DM_IDLE);

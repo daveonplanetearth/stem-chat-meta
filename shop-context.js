@@ -83,6 +83,7 @@ export function openShop({ database, shopId, keys, config, fetch = globalThis.fe
     instagramConnected: Boolean(instagram && instagramToken),
     instagramProblem,
     instagramProfile: instagramSender.profile,
+    instagramKeepPhoto: instagramSender.keepPhoto,
     // For comment keywords and publishing (keywords.js, publishing.js): the account and its token.
     instagramApi:
       instagram && instagramToken && config.instagram
