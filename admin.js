@@ -138,7 +138,7 @@ export function renderDashboard({ settings, summary, status, errors = [], notice
     <main class="wrap">
       <p class="eyebrow">${esc(settings.shopName)}</p>
       <h1>${features.whatsapp ? "Your WhatsApp, in full bloom" : "Your messages, in full bloom"}</h1>
-      <p class="muted">Instant replies, wedding and funeral enquiry forms and alerts, all tended for you.</p>
+      <p class="muted">Instant replies, enquiry forms and alerts, all tended for you.</p>
       ${noticeHtml}${errorHtml}
 
       <div class="grid">

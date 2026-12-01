@@ -63,9 +63,8 @@ function instagramCard({ configured = false, connection = null, outcome = null, 
     inner = `<h2>Connected <span class="pill on">Instagram</span></h2>
       ${account(connection)}
       ${problem ? `<div class="notice err" id="instagram-messages-problem">${problem}</div>${messagesProblem.kind === "no_conversations" ? connectButton("Reconnect Instagram") : ""}` : ""}
-      <p class="muted">Connected ${esc(when(connection.connected_at))}. Customers who message the shop on Instagram get instant replies, and appear in your inbox.</p>
-      <p class="muted">Wedding and funeral enquiries: customers are asked a few quick questions in the chat.</p>
-      <p class="muted">You can reply from the inbox for 7 days after a customer's last message, so a closed Sunday or bank holiday is fine.</p>
+      <p class="muted">Connected ${esc(when(connection.connected_at))}. Customers who message the shop on Instagram get instant replies, and appear in your inbox while the assistant is active.</p>
+      <p class="muted">You can reply from the inbox for 7 days after a customer's last message.</p>
       <p>${disconnect}</p>`;
   } else {
     inner = `<h2>Instagram</h2>
